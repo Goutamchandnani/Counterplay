@@ -167,7 +167,7 @@ Running `python -m counterplay.ingest.run --series 2843069` produces correct tab
 - Run the full ingest and record the elapsed time (target under 30 minutes) and `du` (target under 2 GB).
 - Run the no-data check, then commit `phase-1: full ingest`.
 
-### * Step 6: Add the Phase 1 data tests and close the phase
+### ✓ Step 6: Add the Phase 1 data tests and close the phase
 All five required Phase 1 tests pass (or any miss is documented), per-map plant-site null counts are reported against the under-2% target, the phase is pushed and tagged `phase-1`, and the reviewer prompt has been printed.
 - Add `tests/conftest.py`, which fails if processed data is missing.
 - Add `test_series_count`, `test_round_integrity`, `test_known_match`, `test_first_kills` and `test_snapshots`. `test_snapshots` reports missing or non-10-active-player counts.
