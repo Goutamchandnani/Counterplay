@@ -151,7 +151,7 @@ def _plant_position_report(processed_tables):
             "plants": 0,
             "positioned": 0,
             "missing_position": 0,
-            "geometry_null": 0,
+            "tie_or_missing_null": 0,
             "contained": 0,
             "centroid_rejected": 0,
             "nearest_outside_region": 0,
@@ -177,7 +177,7 @@ def _plant_position_report(processed_tables):
             stats["missing_position"] += 1
             continue
         stats["positioned"] += 1
-        stats["geometry_null"] += row["plant_site"] is None
+        stats["tie_or_missing_null"] += row["plant_site"] is None
         contained = inside_named_site_region(row["plant_x"], row["plant_y"], game["map"])
         assert row["plant_site_in_region"] is contained
         if not contained and row["plant_site_source"] != "centroid_rejected":
@@ -198,16 +198,18 @@ def _plant_position_report(processed_tables):
     return by_map
 
 
-def test_plant_site_null_rates(processed_tables):
+def test_plant_site_tie_or_missing_null_rates(processed_tables):
     by_map = _plant_position_report(processed_tables)
     assert by_map
     missed_targets = []
     for map_name, stats in sorted(by_map.items()):
         plants = stats["plants"]
         positioned = stats["positioned"]
-        geometry_null = stats["geometry_null"]
+        tie_or_missing_null = stats["tie_or_missing_null"]
         missing_position = stats["missing_position"]
-        geometry_null_rate = geometry_null / positioned if positioned else 0.0
+        tie_or_missing_null_rate = (
+            tie_or_missing_null / positioned if positioned else 0.0
+        )
         missing_position_rate = missing_position / plants if plants else 0.0
         containment_rate = stats["contained"] / positioned if positioned else 0.0
         sources = ", ".join(
@@ -217,17 +219,21 @@ def test_plant_site_null_rates(processed_tables):
             f"{map_name}: plants={plants}; sources[{sources}]; "
             f"centroid_rejected={stats['centroid_rejected']}; "
             f"nearest_outside_region={stats['nearest_outside_region']}; "
-            f"geometry_null={geometry_null}/{positioned} ({geometry_null_rate:.2%}); "
+            f"tie_or_missing_null_rate={tie_or_missing_null}/{positioned} "
+            f"({tie_or_missing_null_rate:.2%}); "
             f"missing_position={missing_position}/{plants} ({missing_position_rate:.2%}); "
             f"containment={stats['contained']}/{positioned} ({containment_rate:.2%})"
         )
         if plants < 100:
             print(f"{map_name}: fewer than 100 plants; reported but not gated")
-        elif geometry_null_rate >= 0.02:
+        elif tie_or_missing_null_rate >= 0.02:
             missed_targets.append(
-                f"{map_name}: {geometry_null}/{positioned} ({geometry_null_rate:.2%})"
+                f"{map_name}: {tie_or_missing_null}/{positioned} "
+                f"({tie_or_missing_null_rate:.2%})"
             )
-    assert not missed_targets, "Plant geometry-null target missed: " + "; ".join(missed_targets)
+    assert not missed_targets, "Plant tie-or-missing null target missed: " + "; ".join(
+        missed_targets
+    )
 
 
 def test_plant_site_region_containment(processed_tables):
