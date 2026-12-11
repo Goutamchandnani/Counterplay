@@ -3,6 +3,7 @@
 *.parquet
 *.duckdb
 data/processed/
+docs/debug/*.png
 .env
 node_modules/
 .venv/

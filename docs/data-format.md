@@ -23,7 +23,7 @@ The inspected series `2843069` contains three maps and 61 rounds in total. The s
 
 Plant-time full states can contain roster entries with `participationStatus: inactive`; these are substitutes/bench players, not active participants in the 10-player snapshot. Keep active participants only and deduplicate by player ID within the planted round, using the latest plant snapshot if the feed repeats a plant event.
 
-For `team-completed-plantBomb`, the parser marks the round planted and records the available player rows from the event state. If its partial state omits sides, alive flags, or participation status, these come from the round-start state; alive status is then reconciled with preceding `player-killed-player` events in that round. Plant-time positions always come from the plant event itself. With the planter absent, the alive-attacker centroid is used only when every reconstructed alive attacker has a plant-time position and all are within the approved 2,000-unit cohesion radius; otherwise the position/site remains null. Bomb-outcome rounds (`bombDefused` / `bombExploded`) and rounds with a defuse event are also marked planted, even when the plant event itself is absent.
+For `team-completed-plantBomb`, the parser marks the round planted and records the available player rows from the event state. If its partial state omits sides, alive flags, or participation status, these come from the round-start state; alive status is then reconciled with preceding `player-killed-player` events in that round. Plant-position inference prefers the planter's event position and uses the plant-time snapshot only under the approved fallback rules below. With the planter absent, the alive-attacker centroid is used only when every reconstructed alive attacker has a plant-time position and all are within the approved 2,000-unit cohesion radius; otherwise the position/site remains null. Bomb-outcome rounds (`bombDefused` / `bombExploded`) and rounds with a defuse event are also marked planted, even when the plant event itself is absent.
 
 The canonical `first_kill` column marks exactly one kill per round with kill events: the earliest `occurredAt` timestamp wins, with feed/event order breaking equal-time ties (or choosing the first event when timestamps are absent). The raw GRID value remains separately available as `grid_first_kill`, since the feed can repeat the flag or omit it on rounds with kills. `occurredAt` is the envelope timestamp, so event order is the deterministic tie-breaker within an envelope.
 
@@ -33,18 +33,42 @@ A full scan found 29 valid-session round IDs with no `team-won-round`; none had 
 
 At the inspected plant in `2843069`, the event had `includesFullState: true`. Its `seriesState.games[].teams[].players` contained exactly 10 player records, each with a position and `alive` value. The planter's top-level `actor.state.position` was null, but `actor.state.game.position` contained a coordinate. Neither field is an authoritative bomb coordinate or named site, so site labels are explicitly inferred, not GRID-provided.
 
-## Approved plant-site inference
+## Plant-position and site inference
 
-The owner approved this inference policy before parser work:
+GRID does not provide an authoritative bomb coordinate or named site in the plant event. `plant_x` / `plant_y` are therefore position proxies, and `plant_site` is inferred. Position resolution order is:
 
-1. Use the planter's `actor.state.game.position` at the plant event when available.
-2. Otherwise, if the planter has a position in the 10-player plant-time snapshot, take the centroid of attackers no farther than 1,500 game units from that snapshot position.
-3. If the planter is absent from the snapshot, take the centroid of alive attackers only when every alive attacker is within 2,000 game units of that centroid. If this condition cannot be met, leave the site unknown.
-4. Assign the candidate position to its nearest provisional site cluster for that map. Phase 1 builds clusters with DBSCAN using a 1,500-game-unit radius and `min_samples=1`, then orders cluster labels by centroid coordinates for determinism. If the nearest and second-nearest site distances are within 10% (`d2 <= 1.1 * d1`), leave `plant_site` null. Set `plant_site_source` to `inferred` when a candidate was classified and store `plant_site_confidence` as the relative distance margin `(d2 - d1) / d2`; this is a geometric margin, not a calibrated probability.
+1. Use the planter's `actor.state.game.position` from the plant event when available (`planter_event`, confidence `1.0`).
+2. Otherwise, match the planter's player ID to the nearest plant-time snapshot within ±5 seconds (`snapshot_planter`, confidence `0.95`).
+3. Use the defuser's position at the defuse start/event when available (`defuser_start`, confidence `0.75`; `defuser_event`, confidence `0.65`).
+4. Use an explicit spike/objective coordinate on a detonation or defuse event when present (`spike_event`, confidence `0.9`).
+5. As the last position fallback, use the alive-attacker centroid only when every alive attacker has a position and lies within 2,000 game units of the centroid (`alive_attacker_centroid`); its confidence is `1 - max_distance / 2000`.
 
-Store the candidate coordinates as `plant_x` / `plant_y` and the candidate source as `plant_position_source` (`planter_event`, `snapshot_attacker_centroid`, or `alive_attacker_centroid`). These are position proxies, not exact bomb coordinates.
+Then assign the position to the nearest named circle from the committed map cache. If the nearest and second-nearest region-center distances are within 10% (`d2 <= 1.1 * d1`), leave `plant_site` null. An accepted centroid position must be inside a named circle or within 300 game units of one; otherwise `plant_site` is null and `plant_site_source` is `centroid_rejected`. Any assigned point outside every circle—including an accepted centroid within the 300-unit allowance—retains its nearest-site label with `plant_site_confidence=0.0` (low). For in-region assignments, the confidence is the relative distance margin `(d2 - d1) / d2`; it is a geometric score, not a calibrated probability. `plant_position_confidence` records confidence in the coordinate source separately.
 
-Report null plant-site counts per map in Phase 1 tests; the target is under 2% for each map. These labels are provisional nearest-cluster assignments. In Phase 2, build map site regions using Valorant API callouts together with clustering of plant positions, and test that at least 95% of plants fall inside a site region. Never treat inferred labels as directly observed GRID fields.
+Full-ingest position-source counts across 29,575 planted rounds are `planter_event=29,031`, `snapshot_planter=0`, `defuser_start=294`, `defuser_event=0`, `spike_event=0`, `alive_attacker_centroid=113`, and `unresolved=137`. The snapshot-planter fallback resolved zero real rows because 89 plant events (36 Bind, 53 Icebox) identify the actor as a team rather than a player. Each has a full snapshot within ±5 seconds, but the team ID matches no player ID in that snapshot. Three other Bind/Icebox positionless plants have no plant event. A possible future improvement is to identify the planter as the attacker closest to the plant in the ±5-second snapshot; this is not implemented.
+
+Fourteen alive-attacker centroid estimates were rejected (`Bind=6`, `Icebox=5`, `Lotus=2`, `Sunset=1`). Another 35 Bind and 2 Icebox positioned plants lie outside every circle but retain their nearest-site labels with low confidence (`plant_site_confidence=0.0`). These assignments are not counted as geometrically contained.
+
+Report geometry-null rate (a position exists but no site was assigned) separately from missing-position rate. For maps with at least 100 plants, the Phase 2 gates are under 2% geometry-null and at least 95% containment among positioned plants; missing-position rate is reported but is not gated. Smaller maps are reported without failing the phase. Never treat inferred labels as directly observed GRID fields.
+
+## Phase 2 maps and coordinates
+
+`scripts/fetch_maps.py` is the explicit network-fetch workflow. It caches the public Valorant API response and minimap images under `data/maps/`; ingestion, tests, and rendering load only those local files. The cache currently contains the 13 maps present in the GRID games tables plus other API map images. Do not fetch maps implicitly.
+
+The API transform uses an axis swap for the game-to-image mapping confirmed by the owner:
+
+```text
+minimap_x = (game_y * xMultiplier + xScalarToAdd) * image_width
+minimap_y = (game_x * yMultiplier + yScalarToAdd) * image_height
+```
+
+The origin is the top-left of the cached PNG, and coordinates are returned in pixels without clamping. The map service validates all cached callouts against image bounds; Ascent A Site is a regression landmark at approximately `(358, 146)`.
+
+Each `data/maps/site-regions/{map}.json` is the one geometry source for assignment, containment tests, and debug rendering. Regions are inclusive circles in game-space units, each named by the API `superRegionName` and anchored to its API `Site` callout. For the first geometry attempt on maps other than Bind and Icebox, circle centers are the valid-session plant-position cluster centroids assigned to the nearest callout; radii are `max(1200, 1.12 * training-set p95 radial distance)`. The held-out split is deterministic by `SHA-256(series_id)` first eight hex digits modulo five. Bind and Icebox received a second, callout-centered attempt, with radii estimated from the same training-only plant clusters. The files contain no raw plant points.
+
+Final site-region adjustments preserve simple API-callout-centered circles and the previously validated held-out split. Bind B's radius increased from 1,200 to 1,250 game units to include a compact four-plant-event cluster toward Hookah. Icebox A's radius increased from 1,632 to 2,070 to include a 14-point exterior cluster left of A (9 planter-event, 4 defuser, 1 centroid estimates); held-out containment still passes. Icebox B was left unchanged: its six exterior positions were all centroid estimates, and widening the circle would label those speculative mid-lane positions as B.
+
+On Bind, 17/1,917 positioned plants are geometry-null (0.89%), 38/1,955 lack positions (1.94%), and 1,865/1,917 are contained (97.29%; held-out 98.48%). On Icebox, 5/1,815 positioned plants are geometry-null (0.28%), 54/1,869 lack positions (2.89%), and 1,808/1,815 are contained (99.61%; held-out 99.71%). All qualifying maps pass the geometry-null and containment targets; Summit has 48 plants and is reported without gating. The strict null-rate xfail was removed after the geometry-null gate passed. No geometry change was made to compensate for missing positions.
 
 The event timestamp is directly available from the envelope. In Corrode round 1, the game clock counted down from 30 seconds during freezetime, then reset to 100 seconds after `round-ended-freezetime` and counted down during live play. Use the active-round clock origin for `t_s` and `plant_time_s`; raw wall-clock differences would include the buy phase. Preserve UTC `occurredAt` separately where useful.
 

@@ -1,7 +1,7 @@
 """Command-line entry point for GRID ingestion."""
 
 import argparse
-from collections import defaultdict
+from collections import Counter, defaultdict
 from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, wait
 import csv
 import os
@@ -13,12 +13,7 @@ import polars as pl
 import pyarrow.parquet as pq
 
 from counterplay.config import data_dir
-from counterplay.ingest.parse import (
-    ROUNDS_SCHEMA,
-    assign_plant_site,
-    fit_site_clusters,
-    parse_series,
-)
+from counterplay.ingest.parse import ROUNDS_SCHEMA, parse_series
 
 
 TABLE_NAMES = (
@@ -46,6 +41,58 @@ def _parse_worker(arguments: tuple[str, str]) -> dict[str, pl.DataFrame]:
     return parse_series(series_id, Path(root))
 
 
+def _print_plant_position_counts(
+    round_frames: list[pl.DataFrame], game_rows: list[dict[str, object]]
+) -> None:
+    game_maps = {
+        (str(game["game_id"]), int(game["session"])): str(game["map"] or "unknown")
+        for game in game_rows
+    }
+    sources = (
+        "planter_event",
+        "snapshot_planter",
+        "defuser_start",
+        "defuser_event",
+        "spike_event",
+        "alive_attacker_centroid",
+        "unresolved",
+    )
+    totals = Counter()
+    by_map = defaultdict(Counter)
+    for frame in round_frames:
+        for row in frame.select(
+            "game_id",
+            "session",
+            "planted",
+            "plant_x",
+            "plant_y",
+            "plant_position_source",
+            "plant_site_source",
+        ).to_dicts():
+            if not row["planted"]:
+                continue
+            map_name = game_maps.get((row["game_id"], row["session"]), "unknown")
+            has_position = row["plant_x"] is not None and row["plant_y"] is not None
+            source = row["plant_position_source"] if has_position else "unresolved"
+            source = source or "unresolved"
+            totals[source] += 1
+            by_map[map_name][source] += 1
+            if row["plant_site_source"] == "centroid_rejected":
+                by_map[map_name]["centroid_rejected"] += 1
+
+    print("Plant position sources (planted rounds):")
+    for source in sources:
+        print(f"  {source}: {totals[source]}")
+    for source in sorted(set(totals) - set(sources)):
+        print(f"  {source}: {totals[source]}")
+    for map_name in sorted(by_map):
+        counts = ", ".join(
+            f"{source}={by_map[map_name][source]}"
+            for source in (*sources, "centroid_rejected")
+        )
+        print(f"  {map_name}: {counts}")
+
+
 def _append_frame(
     name: str,
     frame: pl.DataFrame,
@@ -59,49 +106,6 @@ def _append_frame(
         )
     if frame.height:
         writers[name].write_table(table)
-
-
-def _global_site_clusters(
-    rounds_by_series: list[pl.DataFrame], game_rows: list[dict[str, object]]
-) -> dict[str, list]:
-    game_context = {
-        (str(game["game_id"]), int(game["session"])): (game["map"], game["session_valid"])
-        for game in game_rows
-    }
-    positions_by_map = defaultdict(list)
-    for frame in rounds_by_series:
-        for row in frame.select(
-            "game_id", "session", "planted", "plant_x", "plant_y"
-        ).to_dicts():
-            context = game_context.get((row["game_id"], row["session"]))
-            if not context or not context[1] or not row["planted"]:
-                continue
-            if row["plant_x"] is None or row["plant_y"] is None:
-                continue
-            positions_by_map[str(context[0])].append((row["plant_x"], row["plant_y"]))
-    return fit_site_clusters(dict(positions_by_map))
-
-
-def _apply_site_clusters(
-    frame: pl.DataFrame, game_rows: list[dict[str, object]], clusters_by_map: dict[str, list]
-) -> pl.DataFrame:
-    maps = {
-        (str(game["game_id"]), int(game["session"])): str(game["map"])
-        for game in game_rows
-    }
-    rows = frame.to_dicts()
-    for row in rows:
-        if not row["planted"]:
-            continue
-        position = None
-        if row["plant_x"] is not None and row["plant_y"] is not None:
-            position = (row["plant_x"], row["plant_y"])
-        map_name = maps.get((row["game_id"], row["session"]))
-        site, confidence = assign_plant_site(position, clusters_by_map.get(map_name or "", []))
-        row["plant_site"] = site
-        row["plant_site_source"] = "inferred" if position is not None else None
-        row["plant_site_confidence"] = confidence
-    return pl.DataFrame(rows, schema=ROUNDS_SCHEMA, strict=False) if rows else pl.DataFrame(schema=ROUNDS_SCHEMA)
 
 
 def _write_full_ingest(root: Path, output_dir: Path, workers: int) -> tuple[dict[str, int], int]:
@@ -150,9 +154,8 @@ def _write_full_ingest(root: Path, output_dir: Path, workers: int) -> tuple[dict
                         future = executor.submit(_parse_worker, (series_id, str(root)))
                         pending[future] = series_id
 
-            clusters_by_map = _global_site_clusters(round_frames, game_rows)
+            _print_plant_position_counts(round_frames, game_rows)
             for frame in round_frames:
-                frame = _apply_site_clusters(frame, game_rows, clusters_by_map)
                 if round_writer is None:
                     schema = frame.to_arrow().schema
                     round_writer = pq.ParquetWriter(

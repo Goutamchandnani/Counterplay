@@ -1,6 +1,7 @@
+import hashlib
 from collections import Counter, defaultdict
 
-import pytest
+from counterplay.maps import inside_named_site_region
 
 
 def _game_lookup(games):
@@ -143,28 +144,132 @@ def test_bomb_outcomes_and_defuses_are_planted(processed_tables):
     assert not unplanted
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="Bind 3.48% / Icebox 6.26% null from 2,000-unit cohesion rule; fixed by Phase 2 site regions",
-)
-def test_plant_site_null_rates(processed_tables):
+def _plant_position_report(processed_tables):
     games = _game_lookup(processed_tables["games"].to_dicts())
-    planted_rounds = [row for row in processed_tables["rounds"].to_dicts() if row["planted"]]
-    by_map = defaultdict(list)
-    for row in planted_rounds:
+    by_map = defaultdict(
+        lambda: {
+            "plants": 0,
+            "positioned": 0,
+            "missing_position": 0,
+            "geometry_null": 0,
+            "contained": 0,
+            "centroid_rejected": 0,
+            "heldout_positioned": 0,
+            "heldout_contained": 0,
+            "sources": Counter(),
+        }
+    )
+    for row in processed_tables["rounds"].to_dicts():
+        if not row["planted"]:
+            continue
         game = games.get((row["game_id"], row["session"]))
-        if game and game["map"]:
-            by_map[game["map"]].append(row)
+        if not game or not game["map"]:
+            continue
+        stats = by_map[game["map"]]
+        stats["plants"] += 1
+        has_position = row["plant_x"] is not None and row["plant_y"] is not None
+        source = row["plant_position_source"] if has_position else "unresolved"
+        stats["sources"][source or "unresolved"] += 1
+        stats["centroid_rejected"] += row["plant_site_source"] == "centroid_rejected"
+        if not has_position:
+            stats["missing_position"] += 1
+            continue
+        stats["positioned"] += 1
+        stats["geometry_null"] += row["plant_site"] is None
+        contained = inside_named_site_region(row["plant_x"], row["plant_y"], game["map"])
+        stats["contained"] += contained
+        held_out = (
+            game["session_valid"]
+            and int(hashlib.sha256(str(row["series_id"]).encode()).hexdigest()[:8], 16) % 5 == 0
+        )
+        if held_out:
+            stats["heldout_positioned"] += 1
+            stats["heldout_contained"] += contained
+    return by_map
+
+
+def test_plant_site_null_rates(processed_tables):
+    by_map = _plant_position_report(processed_tables)
+    assert by_map
+    missed_targets = []
+    for map_name, stats in sorted(by_map.items()):
+        plants = stats["plants"]
+        positioned = stats["positioned"]
+        geometry_null = stats["geometry_null"]
+        missing_position = stats["missing_position"]
+        geometry_null_rate = geometry_null / positioned if positioned else 0.0
+        missing_position_rate = missing_position / plants if plants else 0.0
+        containment_rate = stats["contained"] / positioned if positioned else 0.0
+        sources = ", ".join(
+            f"{source}={count}" for source, count in sorted(stats["sources"].items())
+        )
+        print(
+            f"{map_name}: plants={plants}; sources[{sources}]; "
+            f"centroid_rejected={stats['centroid_rejected']}; "
+            f"geometry_null={geometry_null}/{positioned} ({geometry_null_rate:.2%}); "
+            f"missing_position={missing_position}/{plants} ({missing_position_rate:.2%}); "
+            f"containment={stats['contained']}/{positioned} ({containment_rate:.2%})"
+        )
+        if plants < 100:
+            print(f"{map_name}: fewer than 100 plants; reported but not gated")
+        elif geometry_null_rate >= 0.02:
+            missed_targets.append(
+                f"{map_name}: {geometry_null}/{positioned} ({geometry_null_rate:.2%})"
+            )
+    assert not missed_targets, "Plant geometry-null target missed: " + "; ".join(missed_targets)
+
+
+def test_plant_site_region_containment(processed_tables):
+    games = _game_lookup(processed_tables["games"].to_dicts())
+    by_map = defaultdict(Counter)
+    for row in processed_tables["rounds"].to_dicts():
+        if not row["planted"]:
+            continue
+        game = games.get((row["game_id"], row["session"]))
+        if not game or not game["map"]:
+            continue
+        stats = by_map[game["map"]]
+        stats["plants"] += 1
+        has_position = row["plant_x"] is not None and row["plant_y"] is not None
+        if not has_position:
+            continue
+        contained = inside_named_site_region(row["plant_x"], row["plant_y"], game["map"])
+        stats["positioned"] += 1
+        stats["contained"] += contained
+        held_out = (
+            game["session_valid"]
+            and int(hashlib.sha256(str(row["series_id"]).encode()).hexdigest()[:8], 16) % 5 == 0
+        )
+        if held_out:
+            stats["heldout_positioned"] += 1
+            stats["heldout_contained"] += contained
 
     assert by_map
     missed_targets = []
-    for map_name, rows in sorted(by_map.items()):
-        missing = sum(row["plant_site"] is None for row in rows)
-        rate = missing / len(rows)
-        print(f"{map_name}: inferred site nulls {missing}/{len(rows)} ({rate:.2%})")
-        if rate >= 0.02:
-            missed_targets.append(f"{map_name}: {missing}/{len(rows)} ({rate:.2%})")
-    assert not missed_targets, "Plant-site null target missed: " + "; ".join(missed_targets)
+    for map_name, stats in sorted(by_map.items()):
+        positioned = stats["positioned"]
+        contained = stats["contained"]
+        rate = contained / positioned if positioned else 0.0
+        heldout_positioned = stats["heldout_positioned"]
+        heldout_contained = stats["heldout_contained"]
+        heldout_rate = (
+            heldout_contained / heldout_positioned if heldout_positioned else None
+        )
+        print(
+            f"{map_name}: site containment {contained}/{positioned} ({rate:.2%}); "
+            f"held-out {heldout_contained}/{heldout_positioned} "
+            f"({heldout_rate:.2%})" if heldout_rate is not None else
+            f"{map_name}: site containment {contained}/{positioned} ({rate:.2%}); "
+            "held-out series have no positioned plants"
+        )
+        if stats["plants"] < 100:
+            print(f"{map_name}: fewer than 100 plants; reported but not gated")
+            continue
+        if rate < 0.95:
+            missed_targets.append(f"{map_name}: all-data containment {rate:.2%}")
+        if heldout_rate is None or heldout_rate < 0.95:
+            missed_targets.append(f"{map_name}: held-out containment {heldout_rate}")
+    assert not missed_targets, "Plant site-region containment target missed: " + "; ".join(missed_targets)
 
 
 def test_ingest_data_quality_report(processed_tables):

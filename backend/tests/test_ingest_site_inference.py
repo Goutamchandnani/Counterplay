@@ -5,20 +5,23 @@ from counterplay.ingest.parse import (
     assign_plant_site,
     fit_site_clusters,
     infer_plant_position,
+    _nearest_planter_snapshot,
     _normalize_completed_rounds,
+    _spike_position,
 )
 
 
 def test_infer_plant_position_prefers_event_position():
     actor = {"id": "planter", "state": {"game": {"position": {"x": 12, "y": 34}}}}
 
-    position, source = infer_plant_position(actor, game_state=None)
+    position, source, confidence = infer_plant_position(actor, game_state=None)
 
     assert position == (12.0, 34.0)
     assert source == "planter_event"
+    assert confidence == 1.0
 
 
-def test_infer_plant_position_uses_attackers_near_snapshot_planter():
+def test_infer_plant_position_prefers_snapshot_planter_before_centroid():
     actor = {"id": "planter", "state": {"game": {"position": None}}}
     game_state = {
         "teams": [
@@ -40,10 +43,71 @@ def test_infer_plant_position_uses_attackers_near_snapshot_planter():
         ]
     }
 
-    position, source = infer_plant_position(actor, game_state)
+    position, source, confidence = infer_plant_position(
+        actor, game_state, snapshot_planter_position=(250.0, 10.0)
+    )
 
-    assert position == (500.0, 0.0)
-    assert source == "snapshot_attacker_centroid"
+    assert position == (250.0, 10.0)
+    assert source == "snapshot_planter"
+    assert confidence == 0.95
+
+
+def test_infer_plant_position_uses_defuser_then_spike_before_centroid():
+    actor = {"id": "team-a", "type": "team", "state": {}}
+    game_state = {
+        "teams": [
+            {
+                "side": "attacker",
+                "players": [
+                    {"id": "a", "position": {"x": 0, "y": 0}, "alive": True},
+                    {"id": "b", "position": {"x": 1000, "y": 0}, "alive": True},
+                ],
+            }
+        ]
+    }
+
+    defuser = infer_plant_position(
+        actor,
+        game_state,
+        defuser_position=(120.0, 240.0),
+        defuser_source="defuser_start",
+        spike_position=(300.0, 400.0),
+    )
+    defuse_event = infer_plant_position(
+        actor, game_state, defuser_position=(120.0, 240.0)
+    )
+    spike = infer_plant_position(actor, game_state, spike_position=(300.0, 400.0))
+
+    assert defuser == ((120.0, 240.0), "defuser_start", 0.75)
+    assert defuse_event == ((120.0, 240.0), "defuser_event", 0.65)
+    assert spike == ((300.0, 400.0), "spike_event", 0.9)
+
+
+def test_nearest_planter_snapshot_matches_id_and_five_second_window():
+    actor = {"id": "planter", "type": "player"}
+    snapshots = [
+        (104.0, "planter", (10.0, 20.0)),
+        (101.0, "other", (30.0, 40.0)),
+        (94.0, "planter", (50.0, 60.0)),
+        (105.1, "planter", (70.0, 80.0)),
+    ]
+
+    assert _nearest_planter_snapshot(actor, 100.0, snapshots) == (10.0, 20.0)
+    assert _nearest_planter_snapshot({"id": "team-a", "type": "team"}, 100.0, snapshots) is None
+    assert _nearest_planter_snapshot(actor, 200.0, snapshots) is None
+
+
+def test_spike_position_requires_explicit_objective_coordinate():
+    event = {
+        "seriesState": {
+            "games": [
+                {"objectives": [{"type": "spike", "location": {"x": 321, "y": 654}}]}
+            ]
+        }
+    }
+
+    assert _spike_position(event) == (321.0, 654.0)
+    assert _spike_position({"actor": {"state": {"game": {"position": {"x": 1, "y": 2}}}}}) is None
 
 
 def test_infer_plant_position_uses_cohesive_alive_attackers_if_planter_is_missing():
@@ -61,10 +125,11 @@ def test_infer_plant_position_uses_cohesive_alive_attackers_if_planter_is_missin
         ]
     }
 
-    position, source = infer_plant_position(actor, game_state)
+    position, source, confidence = infer_plant_position(actor, game_state)
 
     assert position == (500.0, 0.0)
     assert source == "alive_attacker_centroid"
+    assert confidence == 0.75
 
 
 def test_infer_plant_position_rejects_dispersed_or_incomplete_alive_attackers():
@@ -92,8 +157,8 @@ def test_infer_plant_position_rejects_dispersed_or_incomplete_alive_attackers():
         ]
     }
 
-    assert infer_plant_position(actor, dispersed) == (None, None)
-    assert infer_plant_position(actor, incomplete) == (None, None)
+    assert infer_plant_position(actor, dispersed) == (None, None, None)
+    assert infer_plant_position(actor, incomplete) == (None, None, None)
 
 
 def test_assign_plant_site_rejects_near_ties_and_reports_distance_margin():

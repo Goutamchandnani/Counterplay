@@ -1,0 +1,9 @@
+{
+  "map": "Bind",
+  "coordinate_system": "Valorant game-space x/y units; matches Valorant API callout locations.",
+  "method": "Circle center is the API Site callout anchor; base radius is max(1200, 1.12 times the training-set 95th-percentile distance from that anchor). Bind B is widened to 1250 to include its adjacent planter-event cluster; held-out series containment remains above 95%. SHA-256(series_id) first-eight-hex modulo 5 defines held-out series. Raw plant points are not stored.",
+  "regions": [
+    {"site": "A", "shape": "circle", "center": [10747.902, 2664.4436], "radius": 1301, "callout_location": [10747.902, 2664.4436]},
+    {"site": "B", "shape": "circle", "center": [11108.108, -4831.4585], "radius": 1250, "callout_location": [11108.108, -4831.4585]}
+  ]
+}

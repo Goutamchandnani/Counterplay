@@ -1,0 +1,9 @@
+{
+  "map": "Pearl",
+  "coordinate_system": "Valorant game-space x/y units; matches Valorant API callout locations.",
+  "method": "Circle center is the valid-session plant-position centroid assigned to the nearest API Site callout. Radius is max(1200, 1.12 times the training-set 95th-percentile radial distance); SHA-256(series_id) first-eight-hex modulo 5 defines held-out series. Raw plant points are not stored.",
+  "regions": [
+    {"site": "A", "shape": "circle", "center": [7508.7, 4532.6], "radius": 1206, "callout_location": [6613.846, 5569.5254]},
+    {"site": "B", "shape": "circle", "center": [6575.2, -4115.1], "radius": 1200, "callout_location": [5800, -2850]}
+  ]
+}

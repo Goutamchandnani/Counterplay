@@ -3,7 +3,7 @@
 import csv
 from collections import defaultdict
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, datetime, timezone
 from functools import lru_cache
 import math
 from pathlib import Path
@@ -17,10 +17,10 @@ from sklearn.cluster import DBSCAN
 from counterplay.config import data_dir
 from counterplay.ingest.casts import parse_casts
 from counterplay.ingest.reader import iter_envelopes
+from counterplay.maps import assign_centroid_site, assign_named_site
 
 
 SITE_CLUSTER_EPSILON = 1500.0
-PLANTER_ATTACKER_RADIUS = 1500.0
 ALIVE_ATTACKER_COHESION_RADIUS = 2000.0
 SITE_AMBIGUITY_RATIO = 1.1
 
@@ -68,6 +68,7 @@ ROUNDS_SCHEMA = {
     "plant_x": pl.Float64,
     "plant_y": pl.Float64,
     "plant_position_source": pl.String,
+    "plant_position_confidence": pl.Float64,
     "plant_site": pl.String,
     "plant_site_source": pl.String,
     "plant_site_confidence": pl.Float64,
@@ -179,21 +180,107 @@ def _centroid(positions: list[tuple[float, float]]) -> tuple[float, float] | Non
     )
 
 
+def _event_timestamp(value: str | None) -> float | None:
+    if not value:
+        return None
+    try:
+        timestamp = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if timestamp.tzinfo is None:
+        timestamp = timestamp.replace(tzinfo=timezone.utc)
+    return timestamp.timestamp()
+
+
+def _nearest_planter_snapshot(
+    actor: dict[str, Any],
+    plant_timestamp: float | None,
+    snapshots: list[tuple[float | None, str, tuple[float, float]]],
+) -> tuple[float, float] | None:
+    """Find the planter's closest logged player state within five seconds."""
+    if actor.get("type") == "team" or plant_timestamp is None or actor.get("id") is None:
+        return None
+    planter_id = str(actor["id"])
+    candidates = [
+        (abs(timestamp - plant_timestamp), index, position)
+        for index, (timestamp, player_id, position) in enumerate(snapshots)
+        if timestamp is not None
+        and player_id == planter_id
+        and abs(timestamp - plant_timestamp) <= 5.0
+    ]
+    return min(candidates, default=None, key=lambda candidate: (candidate[0], candidate[1]))[2] if candidates else None
+
+
+def _spike_position(value: Any, in_objective: bool = False) -> tuple[float, float] | None:
+    """Read an explicit spike/objective coordinate when the feed provides one."""
+    if isinstance(value, dict):
+        if in_objective:
+            position = _position(value)
+            if position is not None:
+                return position
+        for key, child in value.items():
+            objective_context = in_objective or any(
+                token in str(key).casefold() for token in ("spike", "bomb", "objective")
+            )
+            if objective_context:
+                position = _position(child)
+                if position is not None:
+                    return position
+            nested = _spike_position(child, objective_context)
+            if nested is not None:
+                return nested
+    elif isinstance(value, list):
+        for child in value:
+            nested = _spike_position(child, in_objective)
+            if nested is not None:
+                return nested
+    return None
+
+
+def _state_player_positions(
+    game_state: dict[str, Any] | None,
+) -> list[tuple[str, tuple[float, float]]]:
+    positions = []
+    if not isinstance(game_state, dict):
+        return positions
+    for team in game_state.get("teams") or []:
+        if not isinstance(team, dict):
+            continue
+        for player in team.get("players") or []:
+            if not isinstance(player, dict) or player.get("participationStatus") == "inactive":
+                continue
+            player_id = player.get("id")
+            position = _position(player.get("position"))
+            if player_id is not None and position is not None:
+                positions.append((str(player_id), position))
+    return positions
+
+
 def infer_plant_position(
-    actor: dict[str, Any], game_state: dict[str, Any] | None
-) -> tuple[tuple[float, float] | None, str | None]:
-    """Return the owner-approved plant-position proxy and its source."""
+    actor: dict[str, Any],
+    game_state: dict[str, Any] | None,
+    *,
+    snapshot_planter_position: tuple[float, float] | None = None,
+    defuser_position: tuple[float, float] | None = None,
+    defuser_source: str = "defuser_event",
+    spike_position: tuple[float, float] | None = None,
+) -> tuple[tuple[float, float] | None, str | None, float | None]:
+    """Return the first available plant-position estimate and evidence score."""
     actor_state = actor.get("state") or {}
     actor_game = actor_state.get("game") or {}
     event_position = _position(actor_game.get("position"))
     if event_position is not None:
-        return event_position, "planter_event"
+        return event_position, "planter_event", 1.0
+    if snapshot_planter_position is not None:
+        return snapshot_planter_position, "snapshot_planter", 0.95
+    if defuser_position is not None:
+        confidence = 0.75 if defuser_source == "defuser_start" else 0.65
+        return defuser_position, defuser_source, confidence
+    if spike_position is not None:
+        return spike_position, "spike_event", 0.9
     if not isinstance(game_state, dict):
-        return None, None
+        return None, None, None
 
-    planter_id = str(actor.get("id", ""))
-    planter_position = None
-    attacker_positions = []
     alive_attacker_positions = []
     alive_attacker_position_missing = False
     for team in game_state.get("teams") or []:
@@ -205,37 +292,23 @@ def infer_plant_position(
                 continue
             if player.get("participationStatus") == "inactive":
                 continue
-            player_id = str(player.get("id", ""))
             player_position = _position(player.get("position"))
-            if player_id == planter_id:
-                planter_position = player_position
-            if is_attacker and player_position is not None:
-                attacker_positions.append(player_position)
             if is_attacker and player.get("alive") is True:
                 if player_position is None:
                     alive_attacker_position_missing = True
                 else:
                     alive_attacker_positions.append(player_position)
 
-    if planter_position is not None:
-        nearby_attackers = [
-            position
-            for position in attacker_positions
-            if math.dist(position, planter_position) <= PLANTER_ATTACKER_RADIUS
-        ]
-        return _centroid(nearby_attackers), "snapshot_attacker_centroid"
-
     if alive_attacker_position_missing:
-        return None, None
+        return None, None, None
     alive_centroid = _centroid(alive_attacker_positions)
     if alive_centroid is None:
-        return None, None
-    if all(
-        math.dist(position, alive_centroid) <= ALIVE_ATTACKER_COHESION_RADIUS
-        for position in alive_attacker_positions
-    ):
-        return alive_centroid, "alive_attacker_centroid"
-    return None, None
+        return None, None, None
+    max_distance = max(math.dist(position, alive_centroid) for position in alive_attacker_positions)
+    if max_distance <= ALIVE_ATTACKER_COHESION_RADIUS:
+        confidence = 1.0 - max_distance / ALIVE_ATTACKER_COHESION_RADIUS
+        return alive_centroid, "alive_attacker_centroid", confidence
+    return None, None, None
 
 
 def _merge_plant_snapshot_state(
@@ -471,6 +544,7 @@ def _new_round(
         "plant_x": None,
         "plant_y": None,
         "plant_position_source": None,
+        "plant_position_confidence": None,
         "plant_site": None,
         "plant_site_source": None,
         "plant_site_confidence": None,
@@ -662,9 +736,12 @@ def parse_series(series_id: str | int, root: Path | None = None) -> dict[str, pl
     rounds_by_key: dict[tuple[int, str, int], dict[str, Any]] = {}
     kills = []
     snapshots_by_round = {}
+    plant_events_by_round = defaultdict(list)
+    player_positions_by_round = defaultdict(list)
+    defuser_positions_by_round = defaultdict(list)
+    spike_positions_by_round = defaultdict(list)
     economy_by_key = {}
     ability_event_context = {}
-    plant_candidates_by_round = {}
     current_game_by_session: dict[int, str] = {}
     current_round_by_game: dict[tuple[int, str], int] = {}
     round_start_state_by_key = {}
@@ -678,6 +755,7 @@ def parse_series(series_id: str | int, root: Path | None = None) -> dict[str, pl
         session = envelope.session_index
         payload = envelope.payload
         occurred_at = payload.get("occurredAt")
+        event_timestamp = _event_timestamp(occurred_at)
         for event in payload.get("events", []):
             event_type = event.get("type")
             actor = event.get("actor") or {}
@@ -779,6 +857,42 @@ def parse_series(series_id: str | int, root: Path | None = None) -> dict[str, pl
             )
             current_clock = clock_by_game.get((session, game_id))
             t_s = _elapsed_seconds(current_clock, clock_origin_by_round.get(round_key))
+            event_game_state = _game_from_state(event, game_id)
+            for player_id, position in _state_player_positions(event_game_state):
+                player_positions_by_round[round_key].append(
+                    (event_timestamp, player_id, position)
+                )
+            for participant in (actor, target):
+                if participant.get("type") != "player" or participant.get("id") is None:
+                    continue
+                participant_state = participant.get("state") or {}
+                participant_game = participant_state.get("game") or {}
+                participant_position = _position(participant_game.get("position"))
+                if participant_position is not None:
+                    player_positions_by_round[round_key].append(
+                        (event_timestamp, str(participant["id"]), participant_position)
+                    )
+
+            event_type_name = str(event_type or "").casefold()
+            if "defuse" in event_type_name and actor.get("type") == "player":
+                actor_state = actor.get("state") or {}
+                actor_game = actor_state.get("game") or {}
+                defuser_position = _position(actor_game.get("position"))
+                if defuser_position is not None:
+                    source = (
+                        "defuser_start"
+                        if "begin" in event_type_name or "start" in event_type_name
+                        else "defuser_event"
+                    )
+                    defuser_positions_by_round[round_key].append(
+                        (event_timestamp, source, defuser_position)
+                    )
+            if any(token in event_type_name for token in ("bomb", "spike", "defuse", "explode")):
+                spike_position = _spike_position(event)
+                if spike_position is not None:
+                    spike_positions_by_round[round_key].append(
+                        (event_timestamp, spike_position)
+                    )
 
             if event_type == "team-won-round":
                 winner_id = actor_id
@@ -795,30 +909,22 @@ def parse_series(series_id: str | int, root: Path | None = None) -> dict[str, pl
                     dead_player_ids_by_round[round_key].add(kill_row["victim_id"])
             elif event_type in {"player-completed-plantBomb", "team-completed-plantBomb"}:
                 game_state = _merge_plant_snapshot_state(
-                    _game_from_state(event, game_id),
+                    event_game_state,
                     round_start_state_by_key.get(round_key),
                     round_record["attacking_team"],
                     dead_player_ids_by_round[round_key],
                 )
-                plant_position, position_source = infer_plant_position(actor, game_state)
                 round_record["planted"] = True
-                round_record["plant_time_s"] = t_s
-                round_record["plant_position_source"] = position_source
-                round_record["plant_x"] = None
-                round_record["plant_y"] = None
-                round_record["_plant_position"] = None
+                if round_record["plant_time_s"] is None:
+                    round_record["plant_time_s"] = t_s
                 plant_key = (session, game_id, round_number)
-                plant_candidates_by_round.pop(plant_key, None)
-                if plant_position is not None:
-                    round_record["plant_x"], round_record["plant_y"] = plant_position
-                    round_record["_plant_position"] = plant_position
-                    plant_candidates_by_round[plant_key] = {
-                        "game_id": game_id,
-                        "session": session,
-                        "round_number": round_number,
-                        "map": round_record["_map"],
-                        "position": plant_position,
+                plant_events_by_round[round_key].append(
+                    {
+                        "actor": actor,
+                        "game_state": game_state,
+                        "timestamp": event_timestamp,
                     }
+                )
                 if game_state:
                     snapshot_rows = {}
                     for team in game_state.get("teams") or []:
@@ -868,6 +974,103 @@ def parse_series(series_id: str | int, root: Path | None = None) -> dict[str, pl
         }:
             round_record["planted"] = True
 
+    for round_key, round_record in rounds_by_key.items():
+        if not round_record["planted"]:
+            continue
+        plant_events = plant_events_by_round.get(round_key, [])
+        direct_event = next(
+            (
+                candidate
+                for candidate in plant_events
+                if _position(
+                    ((candidate["actor"].get("state") or {}).get("game") or {}).get(
+                        "position"
+                    )
+                )
+                is not None
+            ),
+            None,
+        )
+        if direct_event is not None:
+            position, source, confidence = infer_plant_position(
+                direct_event["actor"], direct_event["game_state"]
+            )
+        else:
+            planter_event = next(
+                (
+                    candidate
+                    for candidate in plant_events
+                    if candidate["actor"].get("type") != "team"
+                    and candidate["actor"].get("id") is not None
+                ),
+                plant_events[0] if plant_events else None,
+            )
+            planter_actor = planter_event["actor"] if planter_event else {}
+            plant_timestamp = plant_events[0]["timestamp"] if plant_events else None
+            snapshot_planter_position = _nearest_planter_snapshot(
+                planter_actor,
+                plant_timestamp,
+                player_positions_by_round.get(round_key, []),
+            )
+
+            defuser_candidates = [
+                candidate
+                for candidate in defuser_positions_by_round.get(round_key, [])
+                if plant_timestamp is None
+                or candidate[0] is None
+                or candidate[0] >= plant_timestamp
+            ]
+            defuser_candidates.sort(
+                key=lambda candidate: (
+                    candidate[1] != "defuser_start",
+                    candidate[0] if candidate[0] is not None else float("inf"),
+                )
+            )
+            defuser_position = (
+                defuser_candidates[0][2] if defuser_candidates else None
+            )
+            defuser_source = (
+                defuser_candidates[0][1] if defuser_candidates else "defuser_event"
+            )
+
+            spike_candidates = [
+                candidate
+                for candidate in spike_positions_by_round.get(round_key, [])
+                if plant_timestamp is None
+                or candidate[0] is None
+                or candidate[0] >= plant_timestamp
+            ]
+            if plant_timestamp is not None:
+                spike_candidates.sort(
+                    key=lambda candidate: (
+                        abs(candidate[0] - plant_timestamp)
+                        if candidate[0] is not None
+                        else float("inf")
+                    )
+                )
+            spike_position = spike_candidates[0][1] if spike_candidates else None
+
+            centroid_event = max(
+                plant_events,
+                key=lambda candidate: len(_state_player_positions(candidate["game_state"])),
+                default=None,
+            )
+            centroid_state = centroid_event["game_state"] if centroid_event else None
+            position, source, confidence = infer_plant_position(
+                planter_actor,
+                centroid_state,
+                snapshot_planter_position=snapshot_planter_position,
+                defuser_position=defuser_position,
+                defuser_source=defuser_source,
+                spike_position=spike_position,
+            )
+
+        round_record["plant_position_source"] = source
+        round_record["plant_position_confidence"] = confidence
+        round_record["plant_x"] = position[0] if position is not None else None
+        round_record["plant_y"] = position[1] if position is not None else None
+        round_record["_plant_position"] = position
+
     dropped_rounds_by_game = defaultdict(int)
     for (session, game_id, _), round_record in rounds_by_key.items():
         metadata = game_meta.get((session, game_id), {})
@@ -889,14 +1092,6 @@ def parse_series(series_id: str | int, root: Path | None = None) -> dict[str, pl
     ]
     snapshots = _remap_event_rows(snapshot_rows, round_number_map)
     economy_rows = _remap_event_rows(list(economy_by_key.values()), round_number_map)
-    normalized_candidates = []
-    for candidate in plant_candidates_by_round.values():
-        source_key = (candidate["session"], candidate["game_id"], candidate["round_number"])
-        mapped_number = round_number_map.get(source_key)
-        if mapped_number is None:
-            continue
-        normalized_candidates.append({**candidate, "round_number": mapped_number})
-
     normalized_event_context = {}
     excluded_cast_event_ids = set()
     for event_id, context in ability_event_context.items():
@@ -915,19 +1110,23 @@ def parse_series(series_id: str | int, root: Path | None = None) -> dict[str, pl
             normalized_context["round_number"] = mapped_number
         normalized_event_context[event_id] = normalized_context
 
-    positions_by_map = defaultdict(list)
-    for candidate in normalized_candidates:
-        positions_by_map[candidate["map"]].append(candidate["position"])
-    site_clusters = fit_site_clusters(dict(positions_by_map))
     for round_record in normalized_rounds.values():
         position = round_record.pop("_plant_position", None)
         if position is None:
             continue
-        site, confidence = assign_plant_site(
-            position, site_clusters.get(round_record["_map"], [])
-        )
+        if round_record["plant_position_source"] == "alive_attacker_centroid":
+            site, confidence, rejected = assign_centroid_site(
+                position[0], position[1], round_record["_map"]
+            )
+            round_record["plant_site_source"] = (
+                "centroid_rejected" if rejected else "inferred"
+            )
+        else:
+            site, confidence = assign_named_site(
+                position[0], position[1], round_record["_map"]
+            )
+            round_record["plant_site_source"] = "inferred"
         round_record["plant_site"] = site
-        round_record["plant_site_source"] = "inferred"
         round_record["plant_site_confidence"] = confidence
 
     game_session_by_id = {

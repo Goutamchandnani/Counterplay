@@ -5,6 +5,7 @@ import polars as pl
 import zstandard
 
 from counterplay.ingest.run import TABLE_NAMES, _write_full_ingest
+from counterplay.maps import site_regions
 
 
 def _write_csv(path, fieldnames, rows):
@@ -14,7 +15,7 @@ def _write_csv(path, fieldnames, rows):
         writer.writerows(rows)
 
 
-def _write_feed(path, series_id, game_id, plant_x):
+def _write_feed(path, series_id, game_id, plant_x, plant_y, defuser_position=None):
     players = []
     teams = [
         {"id": "team-a", "side": "attacker", "players": []},
@@ -25,7 +26,10 @@ def _write_feed(path, series_id, game_id, plant_x):
             player_id = f"{series_id}-p{team_index}-{player_index}"
             player = {
                 "id": player_id,
-                "position": {"x": plant_x + player_index, "y": team_index * 100},
+                "position": {
+                    "x": plant_x + player_index,
+                    "y": plant_y + team_index * 100,
+                },
                 "alive": True,
             }
             players.append(player)
@@ -34,7 +38,7 @@ def _write_feed(path, series_id, game_id, plant_x):
     teams[0]["players"].append(
         {
             "id": bench_id,
-            "position": {"x": plant_x - 100, "y": 0},
+            "position": {"x": plant_x - 100, "y": plant_y},
             "alive": False,
             "participationStatus": "inactive",
         }
@@ -112,7 +116,7 @@ def _write_feed(path, series_id, game_id, plant_x):
             ],
         },
         {
-            "sequenceNumber": 6,
+            "sequenceNumber": 7 if defuser_position is not None else 6,
             "occurredAt": "2025-01-01T00:00:20Z",
             "events": [
                 {
@@ -123,24 +127,56 @@ def _write_feed(path, series_id, game_id, plant_x):
             ],
         },
     ]
+    if defuser_position is not None:
+        envelopes.insert(
+            -1,
+            {
+                "sequenceNumber": 6,
+                "occurredAt": "2025-01-01T00:00:11Z",
+                "events": [
+                    {
+                        "type": "player-completed-beginDefuseBomb",
+                        "actor": {
+                            "id": f"{series_id}-defuser",
+                            "type": "player",
+                            "state": {
+                                "game": {
+                                    "position": {
+                                        "x": defuser_position[0],
+                                        "y": defuser_position[1],
+                                    }
+                                }
+                            },
+                        },
+                    }
+                ],
+            },
+        )
     with zstandard.open(path, "wt", encoding="utf-8") as stream:
         for envelope in envelopes:
             envelope["seriesId"] = series_id
             stream.write(json.dumps(envelope) + "\n")
 
 
-def test_full_ingest_processes_all_series_and_assigns_global_clusters(tmp_path):
+def test_full_ingest_processes_series_and_assigns_cached_named_sites(tmp_path, capsys):
     root = tmp_path / "starter"
     (root / "val").mkdir(parents=True)
     (root / "meta").mkdir()
     (root / "val-ability-supplements").mkdir()
     series_rows = []
     game_rows = []
-    for index, (series_id, plant_x) in enumerate((("s1", 0), ("s2", 100), ("s3", 5000)), start=1):
+    site_a, site_b = site_regions("Ascent")
+    test_plants = (
+        ("s1", site_b.center_x, site_b.center_y, (site_b.center_x + 10, site_b.center_y)),
+        ("s2", site_b.center_x + 100, site_b.center_y, None),
+        ("s3", site_a.center_x, site_a.center_y, None),
+        ("s4", 0, 0, None),
+    )
+    for index, (series_id, plant_x, plant_y, defuser_position) in enumerate(test_plants, start=1):
         game_id = f"game-{series_id}"
         feed_path = root / "val" / f"events_{series_id}_grid.jsonl.zst"
         supplement_path = root / "val-ability-supplements" / f"{series_id}.jsonl.zst"
-        _write_feed(feed_path, series_id, game_id, plant_x)
+        _write_feed(feed_path, series_id, game_id, plant_x, plant_y, defuser_position)
         with zstandard.open(supplement_path, "wb"):
             pass
         series_rows.append(
@@ -183,24 +219,35 @@ def test_full_ingest_processes_all_series_and_assigns_global_clusters(tmp_path):
 
     row_counts, _ = _write_full_ingest(root, output_dir, workers=2)
 
-    assert row_counts["series"] == 3
-    assert row_counts["games"] == 3
-    assert row_counts["rounds"] == 3
-    assert row_counts["kills"] == 3
-    assert row_counts["plant_snapshots"] == 30
+    assert row_counts["series"] == 4
+    assert row_counts["games"] == 4
+    assert row_counts["rounds"] == 4
+    assert row_counts["kills"] == 4
+    assert row_counts["plant_snapshots"] == 40
     assert all((output_dir / f"{name}.parquet").is_file() for name in TABLE_NAMES)
     series = pl.read_parquet(output_dir / "series.parquet")
     rounds = pl.read_parquet(output_dir / "rounds.parquet")
     labels = {row["series_id"]: row["plant_site"] for row in rounds.to_dicts()}
-    assert rounds["planted"].to_list() == [True, True, True]
-    assert rounds["plant_position_source"].to_list() == [
-        "alive_attacker_centroid",
-        "alive_attacker_centroid",
-        "alive_attacker_centroid",
-    ]
+    rounds_by_series = {row["series_id"]: row for row in rounds.to_dicts()}
+    assert rounds["planted"].to_list() == [True, True, True, True]
+    assert rounds_by_series["s1"]["plant_position_source"] == "defuser_start"
+    assert rounds_by_series["s2"]["plant_position_source"] == "alive_attacker_centroid"
+    assert rounds_by_series["s3"]["plant_position_source"] == "alive_attacker_centroid"
+    assert rounds_by_series["s1"]["plant_position_confidence"] == 0.75
+    assert rounds_by_series["s2"]["plant_position_confidence"] > 0.99
+    assert rounds_by_series["s3"]["plant_position_confidence"] > 0.99
+    assert rounds_by_series["s4"]["plant_position_source"] == "alive_attacker_centroid"
+    assert rounds_by_series["s4"]["plant_site"] is None
+    assert rounds_by_series["s4"]["plant_site_source"] == "centroid_rejected"
     snapshots = pl.read_parquet(output_dir / "plant_snapshots.parquet")
     assert snapshots.filter(pl.col("player_id") == "s1-p0-1")["alive"].to_list() == [False]
-    assert snapshots.filter(pl.col("alive"))["alive"].len() == 27
+    assert snapshots.filter(pl.col("alive"))["alive"].len() == 36
     assert snapshots.filter(pl.col("player_id") == "s1-bench").is_empty()
-    assert labels["s1"] == labels["s2"] == "cluster_1"
-    assert labels["s3"] == "cluster_2"
+    assert labels["s1"] == labels["s2"] == "B"
+    assert labels["s3"] == "A"
+    assert all(
+        row["plant_site_source"] == "inferred"
+        for series_id, row in rounds_by_series.items()
+        if series_id != "s4"
+    )
+    assert "planter_event: 0" in capsys.readouterr().out
