@@ -4,6 +4,7 @@ import csv
 from collections import defaultdict
 from dataclasses import dataclass
 from datetime import date
+from functools import lru_cache
 import math
 from pathlib import Path
 import re
@@ -58,6 +59,7 @@ ROUNDS_SCHEMA = {
     "series_id": pl.String,
     "session": pl.Int64,
     "round_number": pl.Int64,
+    "source_round_number": pl.Int64,
     "attacking_team": pl.String,
     "winner": pl.String,
     "win_condition": pl.String,
@@ -125,6 +127,7 @@ class SiteCluster:
     y: float
 
 
+@lru_cache(maxsize=8)
 def _read_csv(path: Path) -> list[dict[str, str]]:
     with path.open(newline="", encoding="utf-8") as stream:
         return list(csv.DictReader(stream))
@@ -197,6 +200,8 @@ def infer_plant_position(
         is_attacker = str(team.get("side", "")).lower() == "attacker"
         for player in team.get("players") or []:
             if not isinstance(player, dict):
+                continue
+            if player.get("participationStatus") == "inactive":
                 continue
             player_id = str(player.get("id", ""))
             player_position = _position(player.get("position"))
@@ -397,6 +402,7 @@ def _new_round(
         "series_id": series_id,
         "session": session,
         "round_number": round_number,
+        "source_round_number": round_number,
         "attacking_team": None,
         "winner": None,
         "win_condition": None,
@@ -414,6 +420,61 @@ def _new_round(
         "_map": (game.get("map") or "").lower(),
         "_plant_position": None,
     }
+
+
+def _normalize_completed_rounds(
+    rounds_by_key: dict[tuple[int, str, int], dict[str, Any]],
+    game_meta: dict[tuple[int, str], dict[str, str]],
+) -> tuple[dict[tuple[int, str, int], dict[str, Any]], dict[tuple[int, str, int], int]]:
+    rounds_by_game = defaultdict(list)
+    for key, row in rounds_by_key.items():
+        rounds_by_game[key[:2]].append((key, row))
+
+    normalized_rounds = {}
+    round_number_map = {}
+    for game_key, game_rounds in rounds_by_game.items():
+        metadata = game_meta.get(game_key, {})
+        is_valid = _boolean(metadata.get("session_valid"))
+        if is_valid:
+            team_ids = {metadata.get("team1_id"), metadata.get("team2_id")}
+            completed = [
+                (key, row)
+                for key, row in game_rounds
+                if row.get("winner") is not None and row["winner"] in team_ids
+            ]
+            completed.sort(key=lambda item: item[0][2])
+            for new_number, (source_key, source_row) in enumerate(completed, start=1):
+                row = source_row.copy()
+                row["round_number"] = new_number
+                row["source_round_number"] = source_key[2]
+                normalized_key = (source_key[0], source_key[1], new_number)
+                normalized_rounds[normalized_key] = row
+                round_number_map[source_key] = new_number
+        else:
+            for source_key, source_row in game_rounds:
+                source_row["source_round_number"] = source_key[2]
+                normalized_rounds[source_key] = source_row
+                round_number_map[source_key] = source_key[2]
+    return normalized_rounds, round_number_map
+
+
+def _remap_event_rows(
+    rows: list[dict[str, Any]], round_number_map: dict[tuple[int, str, int], int]
+) -> list[dict[str, Any]]:
+    remapped = []
+    for source_row in rows:
+        row = source_row.copy()
+        round_number = row.get("round_number")
+        if round_number is None:
+            remapped.append(row)
+            continue
+        key = (row["session"], row["game_id"], round_number)
+        mapped_number = round_number_map.get(key)
+        if mapped_number is None:
+            continue
+        row["round_number"] = mapped_number
+        remapped.append(row)
+    return remapped
 
 
 def _team_economy_rows(
@@ -515,10 +576,10 @@ def parse_series(series_id: str | int, root: Path | None = None) -> dict[str, pl
 
     rounds_by_key: dict[tuple[int, str, int], dict[str, Any]] = {}
     kills = []
-    snapshots = []
+    snapshots_by_round = {}
     economy_by_key = {}
     ability_event_context = {}
-    plant_candidates = []
+    plant_candidates_by_round = {}
     current_game_by_session: dict[int, str] = {}
     current_round_by_game: dict[tuple[int, str], int] = {}
     clock_by_game = {}
@@ -647,35 +708,48 @@ def parse_series(series_id: str | int, root: Path | None = None) -> dict[str, pl
                 round_record["planted"] = True
                 round_record["plant_time_s"] = t_s
                 round_record["plant_position_source"] = position_source
+                round_record["plant_x"] = None
+                round_record["plant_y"] = None
+                round_record["_plant_position"] = None
+                plant_key = (session, game_id, round_number)
+                plant_candidates_by_round.pop(plant_key, None)
                 if plant_position is not None:
                     round_record["plant_x"], round_record["plant_y"] = plant_position
                     round_record["_plant_position"] = plant_position
-                    plant_candidates.append(
-                        {"game_id": game_id, "session": session, "round_number": round_number,
-                         "map": round_record["_map"], "position": plant_position}
-                    )
+                    plant_candidates_by_round[plant_key] = {
+                        "game_id": game_id,
+                        "session": session,
+                        "round_number": round_number,
+                        "map": round_record["_map"],
+                        "position": plant_position,
+                    }
                 if game_state:
+                    snapshot_rows = {}
                     for team in game_state.get("teams") or []:
                         if not isinstance(team, dict):
                             continue
-                        for player in team.get("players") or []:
+                        for player_index, player in enumerate(team.get("players") or []):
                             if not isinstance(player, dict):
                                 continue
+                            if player.get("participationStatus") == "inactive":
+                                continue
                             player_position = _position(player.get("position"))
-                            snapshots.append(
-                                {
-                                    "game_id": game_id,
-                                    "series_id": series_id,
-                                    "session": session,
-                                    "round_number": round_number,
-                                    "player_id": str(player.get("id")) if player.get("id") is not None else None,
-                                    "team_id": str(team.get("id")) if team.get("id") is not None else None,
-                                    "side": team.get("side"),
-                                    "x": player_position[0] if player_position else None,
-                                    "y": player_position[1] if player_position else None,
-                                    "alive": player.get("alive") if isinstance(player.get("alive"), bool) else None,
-                                }
-                            )
+                            player_id = str(player.get("id")) if player.get("id") is not None else None
+                            team_id = str(team.get("id")) if team.get("id") is not None else None
+                            snapshot_key = player_id or f"missing:{team_id}:{player_index}"
+                            snapshot_rows[snapshot_key] = {
+                                "game_id": game_id,
+                                "series_id": series_id,
+                                "session": session,
+                                "round_number": round_number,
+                                "player_id": player_id,
+                                "team_id": team_id,
+                                "side": team.get("side"),
+                                "x": player_position[0] if player_position else None,
+                                "y": player_position[1] if player_position else None,
+                                "alive": player.get("alive") if isinstance(player.get("alive"), bool) else None,
+                            }
+                    snapshots_by_round[plant_key] = snapshot_rows
             elif event_type == "player-completed-defuseBomb":
                 round_record["defused"] = True
             elif event_type == "game-ended-round":
@@ -691,11 +765,46 @@ def parse_series(series_id: str | int, root: Path | None = None) -> dict[str, pl
                     "occurred_at": occurred_at,
                 }
 
+    normalized_rounds, round_number_map = _normalize_completed_rounds(rounds_by_key, game_meta)
+    kills = _remap_event_rows(kills, round_number_map)
+    snapshot_rows = [
+        row
+        for player_rows in snapshots_by_round.values()
+        for row in player_rows.values()
+    ]
+    snapshots = _remap_event_rows(snapshot_rows, round_number_map)
+    economy_rows = _remap_event_rows(list(economy_by_key.values()), round_number_map)
+    normalized_candidates = []
+    for candidate in plant_candidates_by_round.values():
+        source_key = (candidate["session"], candidate["game_id"], candidate["round_number"])
+        mapped_number = round_number_map.get(source_key)
+        if mapped_number is None:
+            continue
+        normalized_candidates.append({**candidate, "round_number": mapped_number})
+
+    normalized_event_context = {}
+    excluded_cast_event_ids = set()
+    for event_id, context in ability_event_context.items():
+        normalized_context = context.copy()
+        source_round = normalized_context.get("round_number")
+        if source_round is not None:
+            source_key = (
+                normalized_context["session"],
+                normalized_context["game_id"],
+                source_round,
+            )
+            mapped_number = round_number_map.get(source_key)
+            if mapped_number is None:
+                excluded_cast_event_ids.add(str(event_id))
+                continue
+            normalized_context["round_number"] = mapped_number
+        normalized_event_context[event_id] = normalized_context
+
     positions_by_map = defaultdict(list)
-    for candidate in plant_candidates:
+    for candidate in normalized_candidates:
         positions_by_map[candidate["map"]].append(candidate["position"])
     site_clusters = fit_site_clusters(dict(positions_by_map))
-    for round_record in rounds_by_key.values():
+    for round_record in normalized_rounds.values():
         position = round_record.pop("_plant_position", None)
         if position is None:
             continue
@@ -713,12 +822,13 @@ def parse_series(series_id: str | int, root: Path | None = None) -> dict[str, pl
     casts = parse_casts(
         supplement_path,
         series_id=series_id,
-        event_context=ability_event_context,
+        event_context=normalized_event_context,
         game_session_by_id=game_session_by_id,
+        excluded_event_ids=excluded_cast_event_ids,
     )
 
     public_rounds = []
-    for row in sorted(rounds_by_key.values(), key=lambda item: (item["session"], item["game_id"], item["round_number"])):
+    for row in sorted(normalized_rounds.values(), key=lambda item: (item["session"], item["game_id"], item["round_number"])):
         row.pop("_map", None)
         row.pop("_plant_position", None)
         public_rounds.append(row)
@@ -730,5 +840,5 @@ def parse_series(series_id: str | int, root: Path | None = None) -> dict[str, pl
         "kills": _frame(kills, KILLS_SCHEMA),
         "casts": casts,
         "plant_snapshots": _frame(snapshots, PLANT_SNAPSHOTS_SCHEMA),
-        "economy": _frame(list(economy_by_key.values()), ECONOMY_SCHEMA),
+        "economy": _frame(economy_rows, ECONOMY_SCHEMA),
     }

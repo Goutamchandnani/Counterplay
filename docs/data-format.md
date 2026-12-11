@@ -21,7 +21,11 @@ The inspected series `2843069` contains three maps and 61 rounds in total. The s
 | Ability casts | `player-used-ability` in GRID, joined to supplement rows by `grid_event_id == events[].id`. |
 | Economy | Team and player state can include `money`, `loadoutValue`, and `netWorth`; team state also carries the score. State may be partial, so use full-state boundaries or merge deltas rather than treating missing values as zero. |
 
+Plant-time full states can contain roster entries with `participationStatus: inactive`; these are substitutes/bench players, not active participants in the 10-player snapshot. Keep active participants only and deduplicate by player ID within the planted round, using the latest plant snapshot if the feed repeats a plant event.
+
 In `2843069`, `game-started-round` has the game UUID as its actor ID and `round-N` as its target ID; its game state includes the teams' sides. The `seriesState.games` array is cumulative in full snapshots: the current game is not necessarily at index zero. Track the current game by UUID (from `series-started-game` / `game-started-round`) and select that ID from the state array. The round winner event targets the same `round-N` ID.
+
+A full scan found 29 valid-session round IDs with no `team-won-round`; none had a plant or defuse, and only two had kill events. The `team-won-round` totals across valid games match the final scores in `meta/games.csv`. Treat these as unscored/canceled round records: omit them from valid-game round and event tables, renumber scored rounds consecutively, and retain the original GRID index as `source_round_number`.
 
 At the inspected plant in `2843069`, the event had `includesFullState: true`. Its `seriesState.games[].teams[].players` contained exactly 10 player records, each with a position and `alive` value. The planter's top-level `actor.state.position` was null, but `actor.state.game.position` contained a coordinate. Neither field is an authoritative bomb coordinate or named site, so site labels are explicitly inferred, not GRID-provided.
 

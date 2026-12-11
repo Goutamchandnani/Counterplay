@@ -64,12 +64,14 @@ def parse_casts(
     series_id: str,
     event_context: dict[str, dict[str, Any]],
     game_session_by_id: dict[str, int],
+    excluded_event_ids: set[str] | None = None,
 ) -> pl.DataFrame:
     """Stream supplement rows and attach the matching GRID round and time."""
     path = Path(path)
     if not path.is_file():
         return pl.DataFrame(schema=CASTS_SCHEMA)
 
+    excluded_event_ids = excluded_event_ids or set()
     rows = []
     with zstandard.open(path, "rt", encoding="utf-8") as stream:
         for line in stream:
@@ -77,6 +79,8 @@ def parse_casts(
                 continue
             cast = json.loads(line)
             event_id = cast.get("grid_event_id")
+            if event_id is not None and str(event_id) in excluded_event_ids:
+                continue
             context = event_context.get(str(event_id)) if event_id is not None else None
             game_id = str(cast.get("game_id")) if cast.get("game_id") is not None else None
             if context:

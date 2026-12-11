@@ -52,6 +52,13 @@ def test_parse_casts_joins_grid_context_and_uses_nearest_gap_frame(tmp_path):
                     "view": {"x": 1, "y": 0, "z": 0},
                 },
             },
+            {
+                "grid_event_id": "cancelled-cast",
+                "series_id": "s1",
+                "game_id": "g1",
+                "in_grid": True,
+                "quality": "missing_both",
+            },
         ],
     )
     event_context = {
@@ -71,7 +78,13 @@ def test_parse_casts_joins_grid_context_and_uses_nearest_gap_frame(tmp_path):
         },
     }
 
-    frame = parse_casts(supplement_path, "s1", event_context, {"g1": 1})
+    frame = parse_casts(
+        supplement_path,
+        "s1",
+        event_context,
+        {"g1": 1},
+        excluded_event_ids={"cancelled-cast"},
+    )
     first, second = frame.to_dicts()
 
     assert (first["session"], first["round_number"], first["t_s"]) == (2, 4, 12.5)

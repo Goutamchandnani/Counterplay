@@ -1,10 +1,24 @@
 """Command-line entry point for GRID ingestion."""
 
 import argparse
+from collections import defaultdict
+from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, wait
+import csv
+import os
 from pathlib import Path
+import tempfile
 import time
 
-from counterplay.ingest.parse import parse_series
+import polars as pl
+import pyarrow.parquet as pq
+
+from counterplay.config import data_dir
+from counterplay.ingest.parse import (
+    ROUNDS_SCHEMA,
+    assign_plant_site,
+    fit_site_clusters,
+    parse_series,
+)
 
 
 TABLE_NAMES = (
@@ -22,25 +36,185 @@ def _default_output_dir() -> Path:
     return Path(__file__).resolve().parents[3] / "data" / "processed"
 
 
+def _series_ids(root: Path) -> list[str]:
+    with (root / "val" / "series.csv").open(newline="", encoding="utf-8") as stream:
+        return [str(row["series_id"]) for row in csv.DictReader(stream)]
+
+
+def _parse_worker(arguments: tuple[str, str]) -> dict[str, pl.DataFrame]:
+    series_id, root = arguments
+    return parse_series(series_id, Path(root))
+
+
+def _append_frame(
+    name: str,
+    frame: pl.DataFrame,
+    temporary_dir: Path,
+    writers: dict[str, pq.ParquetWriter],
+) -> None:
+    table = frame.to_arrow()
+    if name not in writers:
+        writers[name] = pq.ParquetWriter(
+            temporary_dir / f"{name}.parquet", table.schema, compression="zstd"
+        )
+    if frame.height:
+        writers[name].write_table(table)
+
+
+def _global_site_clusters(
+    rounds_by_series: list[pl.DataFrame], game_rows: list[dict[str, object]]
+) -> dict[str, list]:
+    game_context = {
+        (str(game["game_id"]), int(game["session"])): (game["map"], game["session_valid"])
+        for game in game_rows
+    }
+    positions_by_map = defaultdict(list)
+    for frame in rounds_by_series:
+        for row in frame.select(
+            "game_id", "session", "planted", "plant_x", "plant_y"
+        ).to_dicts():
+            context = game_context.get((row["game_id"], row["session"]))
+            if not context or not context[1] or not row["planted"]:
+                continue
+            if row["plant_x"] is None or row["plant_y"] is None:
+                continue
+            positions_by_map[str(context[0])].append((row["plant_x"], row["plant_y"]))
+    return fit_site_clusters(dict(positions_by_map))
+
+
+def _apply_site_clusters(
+    frame: pl.DataFrame, game_rows: list[dict[str, object]], clusters_by_map: dict[str, list]
+) -> pl.DataFrame:
+    maps = {
+        (str(game["game_id"]), int(game["session"])): str(game["map"])
+        for game in game_rows
+    }
+    rows = frame.to_dicts()
+    for row in rows:
+        if not row["planted"]:
+            continue
+        position = None
+        if row["plant_x"] is not None and row["plant_y"] is not None:
+            position = (row["plant_x"], row["plant_y"])
+        map_name = maps.get((row["game_id"], row["session"]))
+        site, confidence = assign_plant_site(position, clusters_by_map.get(map_name or "", []))
+        row["plant_site"] = site
+        row["plant_site_source"] = "inferred" if position is not None else None
+        row["plant_site_confidence"] = confidence
+    return pl.DataFrame(rows, schema=ROUNDS_SCHEMA, strict=False) if rows else pl.DataFrame(schema=ROUNDS_SCHEMA)
+
+
+def _write_full_ingest(root: Path, output_dir: Path, workers: int) -> tuple[dict[str, int], int]:
+    series_ids = _series_ids(root)
+    if not series_ids:
+        raise ValueError(f"No series found in {root / 'val' / 'series.csv'}")
+    row_counts = defaultdict(int)
+    round_frames = []
+    game_rows = []
+    output_dir.mkdir(parents=True, exist_ok=True)
+
+    with tempfile.TemporaryDirectory(prefix=".ingest-", dir=output_dir) as temp_name:
+        temporary_dir = Path(temp_name)
+        writers = {}
+        round_writer = None
+        try:
+            series_iterator = iter(series_ids)
+            pending = {}
+            max_outstanding = max(workers * 2, workers)
+            with ProcessPoolExecutor(max_workers=workers) as executor:
+                for _ in range(min(max_outstanding, len(series_ids))):
+                    series_id = next(series_iterator)
+                    future = executor.submit(_parse_worker, (series_id, str(root)))
+                    pending[future] = series_id
+
+                while pending:
+                    done, _ = wait(pending, return_when=FIRST_COMPLETED)
+                    for future in done:
+                        series_id = pending.pop(future)
+                        tables = future.result()
+                        game_rows.extend(tables["games"].to_dicts())
+                        round_frames.append(tables["rounds"])
+                        for name in TABLE_NAMES:
+                            if name == "rounds":
+                                continue
+                            frame = tables[name]
+                            _append_frame(name, frame, temporary_dir, writers)
+                            row_counts[name] += frame.height
+
+                    done.clear()
+                    while len(pending) < max_outstanding:
+                        try:
+                            series_id = next(series_iterator)
+                        except StopIteration:
+                            break
+                        future = executor.submit(_parse_worker, (series_id, str(root)))
+                        pending[future] = series_id
+
+            clusters_by_map = _global_site_clusters(round_frames, game_rows)
+            for frame in round_frames:
+                frame = _apply_site_clusters(frame, game_rows, clusters_by_map)
+                if round_writer is None:
+                    schema = frame.to_arrow().schema
+                    round_writer = pq.ParquetWriter(
+                        temporary_dir / "rounds.parquet", schema, compression="zstd"
+                    )
+                if frame.height:
+                    round_writer.write_table(frame.to_arrow())
+                row_counts["rounds"] += frame.height
+            if round_writer is None:
+                empty_rounds = pl.DataFrame(schema=ROUNDS_SCHEMA)
+                round_writer = pq.ParquetWriter(
+                    temporary_dir / "rounds.parquet", empty_rounds.to_arrow().schema, compression="zstd"
+                )
+            round_writer.close()
+            round_writer = None
+        finally:
+            if round_writer is not None:
+                round_writer.close()
+            for writer in writers.values():
+                writer.close()
+
+        for name in TABLE_NAMES:
+            temporary_path = temporary_dir / f"{name}.parquet"
+            if not temporary_path.is_file():
+                raise RuntimeError(f"Ingest did not produce {name}.parquet")
+            os.replace(temporary_path, output_dir / temporary_path.name)
+
+    total_size = sum((output_dir / f"{name}.parquet").stat().st_size for name in TABLE_NAMES)
+    return dict(row_counts), total_size
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Parse a GRID VALORANT series into Parquet tables.")
-    parser.add_argument("--series", required=True, help="GRID series ID to parse")
+    parser.add_argument("--series", help="Parse only this GRID series ID; omit to ingest all series")
+    parser.add_argument("--workers", type=int, default=min(4, os.cpu_count() or 1))
     parser.add_argument("--output-dir", type=Path, default=_default_output_dir())
     args = parser.parse_args()
+    if args.workers < 1:
+        parser.error("--workers must be at least 1")
 
     started = time.perf_counter()
-    tables = parse_series(args.series)
-    args.output_dir.mkdir(parents=True, exist_ok=True)
-    total_size = 0
+    if args.series:
+        tables = parse_series(args.series)
+        args.output_dir.mkdir(parents=True, exist_ok=True)
+        row_counts = {}
+        total_size = 0
+        for name in TABLE_NAMES:
+            path = args.output_dir / f"{name}.parquet"
+            tables[name].write_parquet(path, compression="zstd")
+            row_counts[name] = tables[name].height
+            total_size += path.stat().st_size
+    else:
+        row_counts, total_size = _write_full_ingest(data_dir(), args.output_dir, args.workers)
+
     for name in TABLE_NAMES:
-        path = args.output_dir / f"{name}.parquet"
-        tables[name].write_parquet(path)
-        total_size += path.stat().st_size
-        print(f"{name}: {tables[name].height} rows")
+        print(f"{name}: {row_counts.get(name, 0)} rows")
 
     elapsed = time.perf_counter() - started
     print(f"Elapsed: {elapsed:.2f} seconds")
     print(f"Processed size: {total_size / (1024 * 1024):.2f} MiB")
+    print(f"Elapsed target (<30 minutes): {'met' if elapsed < 30 * 60 else 'missed'}")
+    print(f"Size target (<2 GiB): {'met' if total_size < 2 * 1024**3 else 'missed'}")
 
 
 if __name__ == "__main__":

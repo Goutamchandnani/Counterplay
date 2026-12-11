@@ -1,0 +1,149 @@
+import csv
+import json
+
+import polars as pl
+import zstandard
+
+from counterplay.ingest.run import TABLE_NAMES, _write_full_ingest
+
+
+def _write_csv(path, fieldnames, rows):
+    with path.open("w", newline="", encoding="utf-8") as stream:
+        writer = csv.DictWriter(stream, fieldnames=fieldnames)
+        writer.writeheader()
+        writer.writerows(rows)
+
+
+def _write_feed(path, series_id, game_id, plant_x):
+    players = []
+    teams = [
+        {"id": "team-a", "side": "attacker", "players": []},
+        {"id": "team-b", "side": "defender", "players": []},
+    ]
+    for team_index, team in enumerate(teams):
+        for player_index in range(5):
+            player_id = f"{series_id}-p{team_index}-{player_index}"
+            player = {
+                "id": player_id,
+                "position": {"x": plant_x + player_index, "y": team_index * 100},
+                "alive": True,
+            }
+            players.append(player)
+            team["players"].append(player)
+
+    envelopes = [
+        {"sequenceNumber": 1, "occurredAt": "2025-01-01T00:00:00Z", "events": [{"type": "grid-started-feed"}]},
+        {
+            "sequenceNumber": 2,
+            "occurredAt": "2025-01-01T00:00:01Z",
+            "events": [{"type": "series-started-game", "target": {"id": game_id}}],
+        },
+        {
+            "sequenceNumber": 3,
+            "occurredAt": "2025-01-01T00:00:02Z",
+            "events": [
+                {
+                    "type": "game-started-round",
+                    "actor": {"id": game_id, "type": "game", "state": {"teams": teams}},
+                    "target": {"id": "round-1", "type": "round"},
+                }
+            ],
+        },
+        {
+            "sequenceNumber": 4,
+            "occurredAt": "2025-01-01T00:00:10Z",
+            "events": [
+                {
+                    "id": f"{series_id}-plant",
+                    "type": "player-completed-plantBomb",
+                    "actor": {
+                        "id": players[0]["id"],
+                        "state": {"game": {"position": {"x": plant_x, "y": 0}}},
+                    },
+                    "includesFullState": True,
+                    "seriesState": {"games": [{"id": game_id, "teams": teams}]},
+                }
+            ],
+        },
+        {
+            "sequenceNumber": 5,
+            "occurredAt": "2025-01-01T00:00:20Z",
+            "events": [
+                {
+                    "type": "team-won-round",
+                    "actor": {"id": "team-a", "state": {"round": {"winType": "opponentEliminated"}}},
+                    "target": {"id": "round-1"},
+                }
+            ],
+        },
+    ]
+    with zstandard.open(path, "wt", encoding="utf-8") as stream:
+        for envelope in envelopes:
+            envelope["seriesId"] = series_id
+            stream.write(json.dumps(envelope) + "\n")
+
+
+def test_full_ingest_processes_all_series_and_assigns_global_clusters(tmp_path):
+    root = tmp_path / "starter"
+    (root / "val").mkdir(parents=True)
+    (root / "meta").mkdir()
+    (root / "val-ability-supplements").mkdir()
+    series_rows = []
+    game_rows = []
+    for index, (series_id, plant_x) in enumerate((("s1", 0), ("s2", 100), ("s3", 5000)), start=1):
+        game_id = f"game-{series_id}"
+        feed_path = root / "val" / f"events_{series_id}_grid.jsonl.zst"
+        supplement_path = root / "val-ability-supplements" / f"{series_id}.jsonl.zst"
+        _write_feed(feed_path, series_id, game_id, plant_x)
+        with zstandard.open(supplement_path, "wb"):
+            pass
+        series_rows.append(
+            {
+                "series_id": series_id,
+                "event": "Test event",
+                "stage": "Final",
+                "teams": "Team A vs Team B",
+                "scheduled_start": "2025-01-01T00:00:00Z",
+                "file": f"val/events_{series_id}_grid.jsonl.zst",
+                "ability_supplement": f"val-ability-supplements/{series_id}.jsonl.zst",
+            }
+        )
+        game_rows.append(
+            {
+                "title": "val",
+                "series_id": series_id,
+                "session": "1",
+                "game_id": game_id,
+                "game_number": str(index),
+                "session_valid": "true",
+                "map": "Ascent",
+                "team1_id": "team-a",
+                "team1_name": "Team A",
+                "team1_side": "attacker",
+                "team1_score": "1",
+                "team2_id": "team-b",
+                "team2_name": "Team B",
+                "team2_side": "defender",
+                "team2_score": "0",
+                "winner_team_id": "team-a",
+                "started_at": "2025-01-01T00:00:00Z",
+                "patch": "10.00",
+            }
+        )
+
+    _write_csv(root / "val" / "series.csv", series_rows[0].keys(), series_rows)
+    _write_csv(root / "meta" / "games.csv", game_rows[0].keys(), game_rows)
+    output_dir = tmp_path / "processed"
+
+    row_counts, _ = _write_full_ingest(root, output_dir, workers=2)
+
+    assert row_counts["series"] == 3
+    assert row_counts["games"] == 3
+    assert row_counts["rounds"] == 3
+    assert row_counts["plant_snapshots"] == 30
+    assert all((output_dir / f"{name}.parquet").is_file() for name in TABLE_NAMES)
+    series = pl.read_parquet(output_dir / "series.parquet")
+    rounds = pl.read_parquet(output_dir / "rounds.parquet")
+    labels = {row["series_id"]: row["plant_site"] for row in rounds.to_dicts()}
+    assert labels["s1"] == labels["s2"] == "cluster_1"
+    assert labels["s3"] == "cluster_2"

@@ -5,6 +5,7 @@ from counterplay.ingest.parse import (
     assign_plant_site,
     fit_site_clusters,
     infer_plant_position,
+    _normalize_completed_rounds,
 )
 
 
@@ -27,6 +28,12 @@ def test_infer_plant_position_uses_attackers_near_snapshot_planter():
                     {"id": "planter", "position": {"x": 0, "y": 0}, "alive": True},
                     {"id": "near", "position": {"x": 1000, "y": 0}, "alive": True},
                     {"id": "far", "position": {"x": 1800, "y": 0}, "alive": True},
+                    {
+                        "id": "inactive",
+                        "position": {"x": 50, "y": 0},
+                        "alive": True,
+                        "participationStatus": "inactive",
+                    },
                 ],
             },
             {"side": "defender", "players": [{"id": "defender", "position": {"x": 1, "y": 1}}]},
@@ -115,3 +122,29 @@ def test_fit_site_clusters_is_deterministic_and_map_specific():
         ("cluster_2", 10050.0, 0.0),
     ]
     assert len(clusters["haven"]) == 1
+
+
+def test_normalize_completed_rounds_drops_scoreless_round_and_reindexes():
+    rounds = {
+        (1, "game", 1): {"game_id": "game", "round_number": 1, "winner": "team-a"},
+        (1, "game", 2): {"game_id": "game", "round_number": 2, "winner": None},
+        (1, "game", 3): {"game_id": "game", "round_number": 3, "winner": "team-b"},
+    }
+    game_meta = {
+        (1, "game"): {
+            "session_valid": "true",
+            "team1_id": "team-a",
+            "team2_id": "team-b",
+        }
+    }
+
+    normalized, number_map = _normalize_completed_rounds(rounds, game_meta)
+
+    assert sorted(key[2] for key in normalized) == [1, 2]
+    assert [row["winner"] for row in sorted(normalized.values(), key=lambda row: row["round_number"])] == [
+        "team-a",
+        "team-b",
+    ]
+    assert number_map[(1, "game", 1)] == 1
+    assert (1, "game", 2) not in number_map
+    assert number_map[(1, "game", 3)] == 2
