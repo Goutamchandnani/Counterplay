@@ -57,8 +57,8 @@
 ### Phase 2.1 review fixes
 
 - **Review:** Claude Opus 5.5 reviewed commit `f2f6984` (tag `phase-2`) against `AGENTS.md`. Its run reported 38 tests passed, no hard-coded/faked results, and no committed match or processed data. The review found the implementation sound; accepted follow-ups were a reproducible region fitter, explicit outside-region metadata, clearer naming for the site-null metric, a more readable containment report, and cleanup of `.DS_Store` / IDE module state. The missing remote `phase-2` tag was published and verified without moving it.
-- **Accepted fixes:** Added `scripts/fit_site_regions.py` and a deterministic regeneration test; added `plant_site_in_region` and `plant_site_source=nearest_outside_region` while keeping site labels unchanged; renamed the site-null metric to `tie_or_missing_null_rate` and documented held-out containment as the real geometry gate. The containment-report formatting and repository metadata cleanup are handled in their own follow-up commits.
-- **Refit method:** The script reads only local processed Parquet and the committed Valorant API cache. It fits valid-session plant positions excluding held-out series where `int(SHA-256(series_id)[:8], 16) % 5 == 0`, clusters training positions with deterministic `DBSCAN(eps=1500, min_samples=1)`, matches distinct clusters to API Site callouts by minimum total center distance, and calculates `max(1200, 1.12 × training p95)` radii. Computed centers/radii use one-decimal rounding; Bind/Icebox retain exact API callout anchors, Bind B remains 1,250, Icebox A remains 2,070, and Icebox B remains 2,040 without widening. The regeneration test checks byte-identical repeated fits against committed JSON.
+- **Accepted fixes:** Added `scripts/fit_site_regions.py` and a deterministic regeneration test (`a7a781d`); added `plant_site_in_region` and `plant_site_source=nearest_outside_region` while keeping site labels unchanged (`5a04e48`); renamed the site-null metric to `tie_or_missing_null_rate` and documented held-out containment as the real geometry gate (`fc36fc7`). The containment-report formatting (`5a2b456`), `.DS_Store` ignore rule (`3acdd7a`), and tracked IDE module rename/list (`38797f4`) were each committed separately.
+- **Refit method:** The script reads only local processed Parquet and the committed Valorant API cache. It fits valid-session plant positions excluding held-out series where `int(SHA-256(series_id)[:8], 16) % 5 == 0`, clusters training positions with deterministic `DBSCAN(eps=1500, min_samples=1)`, matches distinct clusters to API Site callouts by minimum total center distance, and calculates `max(1200, 1.12 × training p95)` radii. Non-anchor centers and calculated radii use one-decimal rounding; Bind/Icebox retain exact API callout anchors, Bind B remains 1,250, Icebox A remains 2,070, and Icebox B remains 2,040 without widening. The regeneration test checks byte-identical repeated fits against committed JSON.
 - **Old → refit centers** (game-space x/y, rounded to one decimal; Bind/Icebox callout anchors are unchanged):
 
   | Map | Site | Phase 2 center | Phase 2.1 center |
@@ -77,3 +77,20 @@
   | Sunset | B | `[862.8, -4621.9]` | `[866.7, -4621.7]` |
 
 - **Containment caution:** The fresh refit report still places Ascent at 361/379 held-out plants (95.25%), the lowest qualifying-map result and only 0.25 percentage points above threshold. This is fragile; Phase 3 must not treat it as comfortably clear. No radii were adjusted to rescue the held-out score.
+- **Final verification:** Fresh full ingest processed 857 series, 2,081 games, 42,569 rounds, 297,648 kills, 1,516,719 casts, 295,670 plant-snapshot rows, and 85,138 economy rows in 351.37 seconds (144.33 MiB). Position sources were `planter_event=29,031`, `snapshot_planter=0`, `defuser_start=294`, `defuser_event=0`, `spike_event=0`, `alive_attacker_centroid=113`, and `unresolved=137`; 14 centroid estimates were rejected. `uv run --project backend pytest -q -s` passed (39 tests in 6.96s); both explicit fitter runs matched the committed region JSON byte-for-byte. Data-file, tracked-data, and whitespace safeguards passed.
+
+  | Map | Plants | All-data containment | Held-out containment |
+  |---|---:|---:|---:|
+  | Abyss | 854 | 851/853 (99.77%) | 120/122 (98.36%) |
+  | Ascent | 2,417 | 2,341/2,412 (97.06%) | 361/379 (95.25%) |
+  | Bind | 1,955 | 1,865/1,917 (97.29%) | 259/263 (98.48%) |
+  | Breeze | 1,122 | 1,122/1,122 (100.00%) | 129/129 (100.00%) |
+  | Corrode | 1,251 | 1,248/1,250 (99.84%) | 99/99 (100.00%) |
+  | Fracture | 1,275 | 1,275/1,275 (100.00%) | 230/230 (100.00%) |
+  | Haven | 6,074 | 6,029/6,068 (99.36%) | 997/1,004 (99.30%) |
+  | Icebox | 1,869 | 1,808/1,815 (99.61%) | 338/339 (99.71%) |
+  | Lotus | 5,018 | 4,956/5,000 (99.12%) | 810/818 (99.02%) |
+  | Pearl | 2,567 | 2,563/2,565 (99.92%) | 527/528 (99.81%) |
+  | Split | 3,146 | 3,055/3,143 (97.20%) | 538/552 (97.46%) |
+  | Summit | 48 | 48/48 (100.00%) | no held-out plants (not gated) |
+  | Sunset | 1,979 | 1,962/1,970 (99.59%) | 272/273 (99.63%) |
