@@ -12,6 +12,8 @@ TABLE_NAMES = (
     "casts",
     "plant_snapshots",
     "economy",
+    "round_start_players",
+    "player_events",
 )
 PROCESSED_DATA_DIR = Path(__file__).resolve().parents[2] / "data" / "processed"
 

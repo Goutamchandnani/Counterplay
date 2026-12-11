@@ -69,7 +69,16 @@ def _write_feed(path, series_id, game_id, plant_x, plant_y, defuser_position=Non
                     "type": "game-started-round",
                     "actor": {"id": game_id, "type": "game", "state": {"teams": teams}},
                     "target": {"id": "round-1", "type": "round"},
-                }
+                },
+                {"type": "round-ended-freezetime", "target": {"id": "round-1"}},
+                {
+                    "type": "game-set-gameClock",
+                    "actor": {
+                        "id": game_id,
+                        "type": "game",
+                        "state": {"clock": {"currentSeconds": 100, "ticksBackwards": True}},
+                    },
+                },
             ],
         },
         {
@@ -112,11 +121,19 @@ def _write_feed(path, series_id, game_id, plant_x, plant_y, defuser_position=Non
                     "target": {"type": "plantBomb"},
                     "includesFullState": False,
                     "seriesState": {"games": [{"id": game_id, "teams": plant_teams}]},
-                }
+                },
+                {
+                    "type": "game-set-gameClock",
+                    "actor": {
+                        "id": game_id,
+                        "type": "game",
+                        "state": {"clock": {"currentSeconds": 45, "ticksBackwards": True}},
+                    },
+                },
             ],
         },
         {
-            "sequenceNumber": 7 if defuser_position is not None else 6,
+            "sequenceNumber": 8 if defuser_position is not None else 7,
             "occurredAt": "2025-01-01T00:00:20Z",
             "events": [
                 {
@@ -127,9 +144,38 @@ def _write_feed(path, series_id, game_id, plant_x, plant_y, defuser_position=Non
             ],
         },
     ]
+    revive_sequence = 7 if defuser_position is not None else 6
+    envelopes.insert(
+        -1,
+        {
+            "sequenceNumber": revive_sequence,
+            "occurredAt": "2025-01-01T00:00:15Z",
+            "events": [
+                {
+                    "type": "player-selfrevived-player",
+                    "actor": {
+                        "id": players[1]["id"],
+                        "type": "player",
+                        "state": {
+                            "teamId": "team-a",
+                            "game": {"alive": True},
+                        },
+                    },
+                    "target": {
+                        "id": players[1]["id"],
+                        "type": "player",
+                        "state": {
+                            "teamId": "team-a",
+                            "game": {"alive": True},
+                        },
+                    },
+                }
+            ],
+        },
+    )
     if defuser_position is not None:
         envelopes.insert(
-            -1,
+            -2,
             {
                 "sequenceNumber": 6,
                 "occurredAt": "2025-01-01T00:00:11Z",
@@ -248,6 +294,18 @@ def test_full_ingest_processes_series_and_assigns_cached_named_sites(tmp_path, c
     snapshots = pl.read_parquet(output_dir / "plant_snapshots.parquet")
     assert snapshots.filter(pl.col("player_id") == "s1-p0-1")["alive"].to_list() == [False]
     assert snapshots.filter(pl.col("alive"))["alive"].len() == 45
+    round_start_players = pl.read_parquet(output_dir / "round_start_players.parquet")
+    assert round_start_players.filter(pl.col("is_active")).height == 50
+    assert round_start_players.filter(~pl.col("is_active")).height == 5
+    player_events = pl.read_parquet(output_dir / "player_events.parquet").filter(
+        pl.col("series_id") == "s1"
+    )
+    assert player_events["transition"].to_list() == ["death", "revive"]
+    assert player_events["player_id"].to_list() == ["s1-p0-1", "s1-p0-1"]
+    assert player_events["alive_after"].to_list() == [False, True]
+    assert player_events["sequence_number"].to_list() == [4, 7]
+    assert rounds["plant_time_s"].to_list() == [8.0] * 5
+    assert rounds["round_end_s"].to_list() == [18.0] * 5
     assert snapshots.filter(pl.col("player_id") == "s1-bench").is_empty()
     assert labels["s1"] == labels["s2"] == "B"
     assert labels["s3"] == labels["s5"] == "A"

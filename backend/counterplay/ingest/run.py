@@ -24,6 +24,8 @@ TABLE_NAMES = (
     "casts",
     "plant_snapshots",
     "economy",
+    "round_start_players",
+    "player_events",
 )
 
 

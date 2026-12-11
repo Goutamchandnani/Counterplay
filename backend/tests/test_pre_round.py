@@ -164,16 +164,10 @@ def test_pre_round_oof_covers_every_valid_team_round(processed_tables):
 
     predictions = predict_pre_round_oof(examples)
 
-    valid_game_keys = {
-        (row["game_id"], row["session"])
-        for row in processed_tables["games"].filter(pl.col("session_valid")).to_dicts()
-    }
-    valid_round_count = processed_tables["rounds"].filter(
-        pl.struct("game_id", "session").map_elements(
-            lambda value: (value["game_id"], value["session"]) in valid_game_keys,
-            return_dtype=pl.Boolean,
-        )
-    ).height
+    valid_round_count = processed_tables["rounds"].join(
+        processed_tables["games"].select("game_id", "session", "session_valid"),
+        on=["game_id", "session"],
+    ).filter(pl.col("session_valid")).height
     assert examples.height == valid_round_count * 2
     assert predictions.height == examples.height
     assert predictions["oof_probability"].is_between(0.0, 1.0).all()
