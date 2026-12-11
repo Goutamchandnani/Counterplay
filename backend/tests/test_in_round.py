@@ -37,6 +37,10 @@ def _round_state_inputs():
                 "planted": True,
                 "plant_time_s": 7.0,
                 "round_end_s": 13.0,
+                "round_end_sequence_number": 8,
+                "round_end_event_index": 0,
+                "plant_sequence_number": 6,
+                "plant_event_index": 0,
             }
         ]
     )
@@ -132,6 +136,46 @@ def test_in_round_builder_rejects_sequence_time_inversions():
 
     with pytest.raises(ValueError, match="non_monotonic_player_event_time"):
         build_in_round_examples(games, rounds, start_players, player_events)
+
+
+def test_in_round_builder_rejects_player_events_after_terminal_order():
+    games, rounds, start_players, player_events = _round_state_inputs()
+    player_events = player_events.with_columns(
+        pl.when(pl.col("sequence_number") == 9)
+        .then(5.0)
+        .otherwise(pl.col("t_s"))
+        .alias("t_s")
+    )
+
+    with pytest.raises(ValueError, match="player_event_after_terminal_order"):
+        build_in_round_examples(games, rounds, start_players, player_events)
+
+
+def test_in_round_builder_rejects_plants_after_terminal_order():
+    games, rounds, start_players, player_events = _round_state_inputs()
+    rounds = rounds.with_columns(pl.lit(9).alias("plant_sequence_number"))
+
+    with pytest.raises(ValueError, match="plant_after_terminal_event"):
+        build_in_round_examples(games, rounds, start_players, player_events)
+
+
+def test_in_round_builder_excludes_equal_terminal_time_events_without_dropping_round():
+    games, rounds, start_players, player_events = _round_state_inputs()
+    player_events = player_events.with_columns(
+        pl.when(pl.col("sequence_number") == 7)
+        .then(13.0)
+        .otherwise(pl.col("t_s"))
+        .alias("t_s")
+    )
+
+    examples, diagnostics = build_in_round_examples(
+        games, rounds, start_players, player_events
+    )
+
+    assert examples["time_s"].to_list() == [5.0, 7.0]
+    assert examples["attackers_alive"].to_list() == [4, 4]
+    assert examples["planted"].to_list() == [0, 1]
+    assert diagnostics["included_rounds"] == 1
 
 
 def test_in_round_builder_rejects_incomplete_active_roster():

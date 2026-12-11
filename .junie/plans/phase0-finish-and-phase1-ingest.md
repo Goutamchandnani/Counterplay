@@ -223,13 +223,13 @@ Implement the in-round model from players alive per side, time, planted state, a
 - Use a model with monotonic constraints on attacker/defender players alive so the attacker-alive monotonicity requirement holds by construction; test the constraints and no game leakage, and test 10-bin calibration (mean absolute predicted/observed gap ≤0.07). Do not tune thresholds or hard-code results to satisfy tests.
 - Commit this model checkpoint separately and document any unmet metric honestly.
 
-### * Step 17: Implement Series Breakdown statistics
+### ✓ Step 17: Implement Series Breakdown statistics
 Build breakdown outputs for actual and expected rounds per map, costliest rounds, first-kill rates, and league percentiles computed over every team-series.
 - Add tests for the full team-series percentile population, percentile bounds, perspective changes, and costliest-round ordering.
 - Validate series `2843069` from Cloud9's perspective: Corrode expected wins 4.5–8.5 with actual 2; total actual 25 and expected 27–34. Explain any miss without changing tests to force a pass.
 - Commit the breakdown checkpoint separately and document the feature, model, and metric definitions.
 
-###   Step 18: Self-review, verify, and publish Phase 3
+### * Step 18: Self-review, verify, and publish Phase 3
 Before tagging, reread `AGENTS.md` §5 Phase 3 and critically self-review leakage, hard-coded/tuned values, silent fallbacks, untested paths, and assumptions against the verified data. Record findings, fixes, uncertainties, every target result, and builder/reviewer model information in `docs/build-log.md`.
 - Run the full backend test suite and verify all Phase 3 targets; report any misses and their evidence honestly.
 - Run the repository's no-data and tracked-data scans plus whitespace checks; stage only intended files, commit the review/report, and push the branch.

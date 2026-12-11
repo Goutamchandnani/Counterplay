@@ -78,10 +78,16 @@ ROUNDS_SCHEMA = {
     "plant_site_confidence": pl.Float64,
     "plant_site_in_region": pl.Boolean,
     "plant_time_s": pl.Float64,
+    "plant_time_source": pl.String,
     "defused": pl.Boolean,
     "started_at": pl.String,
     "ended": pl.Boolean,
     "round_end_s": pl.Float64,
+    "round_end_time_source": pl.String,
+    "round_end_sequence_number": pl.Int64,
+    "round_end_event_index": pl.Int64,
+    "plant_sequence_number": pl.Int64,
+    "plant_event_index": pl.Int64,
 }
 KILLS_SCHEMA = {
     "game_id": pl.String,
@@ -144,6 +150,7 @@ PLAYER_EVENTS_SCHEMA = {
     "session": pl.Int64,
     "round_number": pl.Int64,
     "t_s": pl.Float64,
+    "t_s_source": pl.String,
     "sequence_number": pl.Int64,
     "event_index": pl.Int64,
     "event_type": pl.String,
@@ -510,6 +517,19 @@ def _elapsed_seconds_from_timestamps(
     return elapsed if elapsed >= 0 else None
 
 
+def _elapsed_seconds_with_source(
+    event_timestamp: float | None,
+    timestamp_origin: float | None,
+    clock: dict[str, Any] | None,
+    clock_origin: tuple[float, bool] | None,
+) -> tuple[float | None, str]:
+    if timestamp_origin is not None:
+        elapsed = _elapsed_seconds_from_timestamps(event_timestamp, timestamp_origin)
+        return elapsed, "occurred_at" if elapsed is not None else "unavailable"
+    elapsed = _elapsed_seconds(clock, clock_origin)
+    return elapsed, "game_clock" if elapsed is not None else "unavailable"
+
+
 def _game_row(row: dict[str, str], series_id: str) -> dict[str, Any]:
     session_valid = _boolean(row.get("session_valid"))
     return {
@@ -590,10 +610,16 @@ def _new_round(
         "plant_site_confidence": None,
         "plant_site_in_region": None,
         "plant_time_s": None,
+        "plant_time_source": None,
         "defused": False,
         "started_at": started_at,
         "ended": False,
         "round_end_s": None,
+        "round_end_time_source": None,
+        "round_end_sequence_number": None,
+        "round_end_event_index": None,
+        "plant_sequence_number": None,
+        "plant_event_index": None,
         "_map": (game.get("map") or "").lower(),
         "_plant_position": None,
     }
@@ -639,6 +665,7 @@ def _player_transition_row(
     game_id: str,
     round_number: int,
     t_s: float | None,
+    t_s_source: str,
     sequence_number: int | None,
     event_index: int,
 ) -> dict[str, Any]:
@@ -660,6 +687,7 @@ def _player_transition_row(
         "session": session,
         "round_number": round_number,
         "t_s": t_s,
+        "t_s_source": t_s_source,
         "sequence_number": sequence_number,
         "event_index": event_index,
         "event_type": str(event.get("type") or ""),
@@ -986,10 +1014,12 @@ def parse_series(series_id: str | int, root: Path | None = None) -> dict[str, pl
             )
             current_clock = clock_by_game.get((session, game_id))
             timestamp_origin = clock_origin_timestamp_by_round.get(round_key)
-            if timestamp_origin is not None:
-                t_s = _elapsed_seconds_from_timestamps(event_timestamp, timestamp_origin)
-            else:
-                t_s = _elapsed_seconds(current_clock, clock_origin_by_round.get(round_key))
+            t_s, t_s_source = _elapsed_seconds_with_source(
+                event_timestamp,
+                timestamp_origin,
+                current_clock,
+                clock_origin_by_round.get(round_key),
+            )
             event_game_state = _game_from_state(event, game_id)
             for player_id, position in _state_player_positions(event_game_state):
                 player_positions_by_round[round_key].append(
@@ -1034,6 +1064,9 @@ def parse_series(series_id: str | int, root: Path | None = None) -> dict[str, pl
                 round_record["winner"] = winner_id
                 round_record["win_condition"] = (actor.get("state") or {}).get("round", {}).get("winType")
                 round_record["round_end_s"] = t_s
+                round_record["round_end_time_source"] = t_s_source
+                round_record["round_end_sequence_number"] = sequence_number
+                round_record["round_end_event_index"] = event_index
             elif event_type == "player-killed-player":
                 kill_row = _kill_row(
                     event, occurred_at or "", series_id, session, game_id, round_number, t_s
@@ -1048,6 +1081,7 @@ def parse_series(series_id: str | int, root: Path | None = None) -> dict[str, pl
                         game_id,
                         round_number,
                         t_s,
+                        t_s_source,
                         sequence_number,
                         event_index,
                     )
@@ -1064,6 +1098,7 @@ def parse_series(series_id: str | int, root: Path | None = None) -> dict[str, pl
                         game_id,
                         round_number,
                         t_s,
+                        t_s_source,
                         sequence_number,
                         event_index,
                     )
@@ -1078,6 +1113,10 @@ def parse_series(series_id: str | int, root: Path | None = None) -> dict[str, pl
                 round_record["planted"] = True
                 if round_record["plant_time_s"] is None:
                     round_record["plant_time_s"] = t_s
+                    round_record["plant_time_source"] = t_s_source
+                if round_record["plant_sequence_number"] is None:
+                    round_record["plant_sequence_number"] = sequence_number
+                    round_record["plant_event_index"] = event_index
                 plant_key = (session, game_id, round_number)
                 plant_events_by_round[round_key].append(
                     {

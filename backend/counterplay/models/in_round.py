@@ -75,13 +75,25 @@ def build_in_round_examples(
         if round_row["winner"] not in {game["team_a"], game["team_b"]}:
             continue
         diagnostics["scored_valid_rounds"] += 1
+        end_source = round_row.get("round_end_time_source") or "missing"
+        diagnostics[f"round_end_time_source_{end_source}"] += 1
+        if round_row["planted"]:
+            plant_source = round_row.get("plant_time_source") or "missing"
+            diagnostics[f"plant_time_source_{plant_source}"] += 1
         round_key = (*game_key, round_row["round_number"])
+        for event in events_by_round.get(round_key, []):
+            event_source = event.get("t_s_source") or "missing"
+            diagnostics[f"player_event_time_source_{event_source}"] += 1
         reason = None
         end_time = round_row["round_end_s"]
         if end_time is None or not math.isfinite(float(end_time)):
             reason = "missing_terminal_time"
         elif end_time <= 0:
             reason = "no_pre_outcome_grid_time"
+        end_sequence = round_row["round_end_sequence_number"]
+        end_event_index = round_row["round_end_event_index"]
+        if reason is None and (end_sequence is None or end_event_index is None):
+            reason = "missing_terminal_order"
 
         start_rows = roster_by_round.get(round_key, [])
         if reason is None and not start_rows:
@@ -112,14 +124,28 @@ def build_in_round_examples(
 
         planted = bool(round_row["planted"])
         plant_time = round_row["plant_time_s"]
+        plant_state_available = False
         if reason is None and planted:
             if plant_time is None or not math.isfinite(float(plant_time)):
                 reason = "missing_plant_time"
-            elif plant_time < 0 or plant_time >= end_time:
+            elif plant_time < 0 or plant_time > end_time:
                 reason = "invalid_plant_time"
+            elif (
+                round_row["plant_sequence_number"] is None
+                or round_row["plant_event_index"] is None
+            ):
+                reason = "missing_plant_order"
+            elif (
+                (round_row["plant_sequence_number"], round_row["plant_event_index"])
+                >= (end_sequence, end_event_index)
+            ):
+                reason = "plant_after_terminal_event"
+            else:
+                plant_state_available = plant_time < end_time
 
         round_events = []
         if reason is None:
+            ordered_events = []
             for event in events_by_round.get(round_key, []):
                 if event["t_s"] is None or not math.isfinite(float(event["t_s"])):
                     reason = "missing_player_event_time"
@@ -127,17 +153,29 @@ def build_in_round_examples(
                 if event["sequence_number"] is None or event["event_index"] is None:
                     reason = "missing_player_event_order"
                     break
-                if event["t_s"] >= end_time:
+                event_order = (event["sequence_number"], event["event_index"])
+                terminal_order = (end_sequence, end_event_index)
+                if event_order >= terminal_order:
+                    if event["t_s"] < end_time:
+                        reason = "player_event_after_terminal_order"
+                        break
                     continue
-                round_events.append(event)
-            round_events.sort(
+                if event["t_s"] > end_time:
+                    reason = "player_event_before_terminal_time"
+                    break
+                ordered_events.append(event)
+            ordered_events.sort(
                 key=lambda row: (row["sequence_number"], row["event_index"])
             )
             if any(
                 current["t_s"] < previous["t_s"]
-                for previous, current in zip(round_events, round_events[1:])
+                for previous, current in zip(ordered_events, ordered_events[1:])
             ):
                 reason = "non_monotonic_player_event_time"
+            if reason is None:
+                round_events = [
+                    event for event in ordered_events if event["t_s"] < end_time
+                ]
 
         alive_by_player = {}
         team_by_player = {}
@@ -174,13 +212,15 @@ def build_in_round_examples(
         if reason is not None:
             diagnostics[reason] += 1
             continue
+        if planted and plant_time == end_time:
+            diagnostics["plant_at_terminal_time"] += 1
 
         # Replay verified transitions from the round-start state at observed changes.
         alive_by_player = {row["player_id"]: bool(row["alive"]) for row in start_rows}
         transition_index = 0
         target = int(round_row["winner"] == round_row["attacking_team"])
         sample_times = {float(event["t_s"]) for event in round_events}
-        if planted:
+        if plant_state_available:
             sample_times.add(float(plant_time))
         valid_sample_times = sorted(
             time for time in sample_times if 0 <= time < end_time
@@ -206,7 +246,7 @@ def build_in_round_examples(
                 for row in start_rows
                 if row["team_id"] != round_row["attacking_team"]
             )
-            is_planted = planted and plant_time <= time_s
+            is_planted = plant_state_available and plant_time <= time_s
             examples.append(
                 {
                     "game_id": round_row["game_id"],

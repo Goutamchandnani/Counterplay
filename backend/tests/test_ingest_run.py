@@ -4,6 +4,7 @@ import json
 import polars as pl
 import zstandard
 
+from counterplay.ingest.parse import _elapsed_seconds_with_source
 from counterplay.ingest.run import TABLE_NAMES, _write_full_ingest
 from counterplay.maps import site_regions
 
@@ -13,6 +14,24 @@ def _write_csv(path, fieldnames, rows):
         writer = csv.DictWriter(stream, fieldnames=fieldnames)
         writer.writeheader()
         writer.writerows(rows)
+
+
+def test_round_elapsed_time_source_reports_timestamp_and_clock_fallbacks():
+    clock = {"currentSeconds": 90, "ticksBackwards": True}
+    origin = (100.0, True)
+
+    assert _elapsed_seconds_with_source(110.0, 100.0, clock, origin) == (
+        10.0,
+        "occurred_at",
+    )
+    assert _elapsed_seconds_with_source(None, None, clock, origin) == (
+        10.0,
+        "game_clock",
+    )
+    assert _elapsed_seconds_with_source(None, None, None, None) == (
+        None,
+        "unavailable",
+    )
 
 
 def _write_feed(path, series_id, game_id, plant_x, plant_y, defuser_position=None):
@@ -304,8 +323,17 @@ def test_full_ingest_processes_series_and_assigns_cached_named_sites(tmp_path, c
     assert player_events["player_id"].to_list() == ["s1-p0-1", "s1-p0-1"]
     assert player_events["alive_after"].to_list() == [False, True]
     assert player_events["sequence_number"].to_list() == [4, 7]
+    assert player_events["t_s_source"].to_list() == ["occurred_at", "occurred_at"]
     assert rounds["plant_time_s"].to_list() == [8.0] * 5
+    assert rounds["plant_time_source"].to_list() == ["occurred_at"] * 5
     assert rounds["round_end_s"].to_list() == [18.0] * 5
+    assert rounds["round_end_time_source"].to_list() == ["occurred_at"] * 5
+    assert rounds["plant_sequence_number"].to_list() == [5] * 5
+    assert rounds_by_series["s1"]["round_end_sequence_number"] == 8
+    assert all(
+        rounds_by_series[series_id]["round_end_sequence_number"] == 7
+        for series_id in ("s2", "s3", "s4", "s5")
+    )
     assert snapshots.filter(pl.col("player_id") == "s1-bench").is_empty()
     assert labels["s1"] == labels["s2"] == "B"
     assert labels["s3"] == labels["s5"] == "A"
