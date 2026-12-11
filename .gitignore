@@ -1,0 +1,23 @@
+*.zst
+*.jsonl
+*.parquet
+*.duckdb
+data/processed/
+.env
+node_modules/
+.venv/
+stl-hackathon-2026-grid-starter/
+*.egg-info/
+
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Frontend builds
+frontend/dist/
+
+# Local IDE state
+.idea/workspace.xml
+.idea/tasks.xml
+.idea/shelf/
