@@ -45,11 +45,35 @@
 ## Phase 2 — maps and coordinates
 
 - **Asked:** Cache Valorant API map metadata/minimaps, implement the shared transform and named-site geometry, meet coverage targets on maps with at least 100 plants, report smaller maps without gating, diagnose Bind/Icebox position gaps, and implement evidence-based ordered fallbacks.
-- **Built by:** Junie (`gpt-6-luna`). **Reviewed by:** Pending external review by Claude Opus 5.5 after publication.
+- **Built by:** Junie (`gpt-6-luna`). **Reviewed by:** Claude Opus 5.5 after publication; review found no hard-coded/faked results or committed GRID/processed data.
 - **Owner decisions:** Use the axis-swapped API transform `minimap_x=(game_y*xMultiplier+xScalarToAdd)*width`, `minimap_y=(game_x*yMultiplier+yScalarToAdd)*height`; retain deterministic near-tie handling and centroid rejection; widen only Bind B and Icebox A after held-out validation; leave Icebox B unchanged.
 - **Did:** Added explicit `scripts/fetch_maps.py`, cached public map metadata/minimaps and 13 reviewable site-region JSON files, implemented the shared `counterplay.maps` service, integrated it with ingest, added ordered position-source telemetry and an offline debug renderer, and ignored `docs/debug/*.png`. Positioned plants outside all circles now have `plant_site_in_region=false` and `plant_site_source=nearest_outside_region`, except rejected centroids; their site labels remain unchanged.
 - **Geometry and coverage:** Bind B radius changed from 1,200 to 1,250 game units to include a compact four-plant-event cluster toward Hookah. Icebox A changed from 1,632 to 2,070 to include a 14-point cluster left of A (9 planter-event, 4 defuser, 1 centroid estimates); held-out containment remains 99.71%. Icebox B stayed unchanged because its six exterior points were all centroid estimates. Final Bind containment is 97.29% (held-out 98.48%); its `tie_or_missing_null_rate` is 17/1,917 (0.89%). Icebox containment is 99.61% (held-out 99.71%); its `tie_or_missing_null_rate` is 5/1,815 (0.28%). Every map with at least 100 plants passes the tie-or-missing-null target; held-out containment ≥95% is the real geometry gate, with all-data containment also checked as a sanity bound. Summit's 48 plants are reported, not gated. Lowest held-out containment is Ascent at 95.25%.
 - **Position limitations:** Final source counts across 29,575 planted rounds: `planter_event=29,031`, `snapshot_planter=0`, `defuser_start=294`, `defuser_event=0`, `spike_event=0`, `alive_attacker_centroid=113`, and `unresolved=137`. Eighty-nine plant events (36 Bind, 53 Icebox) use a team ID instead of a player ID; each has a full snapshot within ±5 seconds, but the team ID matches no player in it, so snapshot-planter lookup cannot resolve them. These account for 36 of Bind's 38 and 53 of Icebox's 54 missing positions; rates are Bind 1.94% and Icebox 2.89% (reported, not gated). Three other Bind/Icebox missing-position rows have no plant event. Fourteen centroid estimates were rejected (`Bind=6`, `Icebox=5`, `Lotus=2`, `Sunset=1`). Thirty-five Bind and two Icebox positioned plants outside every circle retain their nearest-site labels and now carry `plant_site_source=nearest_outside_region` and `plant_site_in_region=false`. A possible future fix—not implemented—is matching the attacker closest to the plant in the ±5-second snapshot.
 - **Full-ingest verification:** 857 series, 2,081 games, 42,569 rounds, 297,648 kills, 1,516,719 casts, 295,670 plant-snapshot rows, and 85,138 economy rows; 345.06 seconds and 144.21 MiB. Both ingest time and processed-size targets passed. The snapshot-planter path remains zero in real data; the positionless rate is not gated.
 - **Tests and safeguards:** `uv run --project backend pytest -q -s` passed (38 passed in 6.64s). The complete computed report confirms per-map containment, tie-or-missing-null and missing-position rates; Summit is reported without gating. Bind/Icebox overlays were regenerated locally and are ignored. No GRID-derived overlay or processed match data is committed.
-- **Status:** Phase 2 implementation and documentation are finalized for commit `phase-2: map service, site regions, position fallbacks`; external review is pending. The original `phase-1` tag remains unchanged; follow-up post-review fixes must use a `.1` tag.
+- **Status:** Phase 2 is published at `f2f6984`; remote `phase-2` points to that commit, and the original `phase-1` tag remains unchanged. Post-review fixes use the separate `phase-2.1` checkpoint.
+
+### Phase 2.1 review fixes
+
+- **Review:** Claude Opus 5.5 reviewed commit `f2f6984` (tag `phase-2`) against `AGENTS.md`. Its run reported 38 tests passed, no hard-coded/faked results, and no committed match or processed data. The review found the implementation sound; accepted follow-ups were a reproducible region fitter, explicit outside-region metadata, clearer naming for the site-null metric, a more readable containment report, and cleanup of `.DS_Store` / IDE module state. The missing remote `phase-2` tag was published and verified without moving it.
+- **Accepted fixes:** Added `scripts/fit_site_regions.py` and a deterministic regeneration test; added `plant_site_in_region` and `plant_site_source=nearest_outside_region` while keeping site labels unchanged; renamed the site-null metric to `tie_or_missing_null_rate` and documented held-out containment as the real geometry gate. The containment-report formatting and repository metadata cleanup are handled in their own follow-up commits.
+- **Refit method:** The script reads only local processed Parquet and the committed Valorant API cache. It fits valid-session plant positions excluding held-out series where `int(SHA-256(series_id)[:8], 16) % 5 == 0`, clusters training positions with deterministic `DBSCAN(eps=1500, min_samples=1)`, matches distinct clusters to API Site callouts by minimum total center distance, and calculates `max(1200, 1.12 × training p95)` radii. Computed centers/radii use one-decimal rounding; Bind/Icebox retain exact API callout anchors, Bind B remains 1,250, Icebox A remains 2,070, and Icebox B remains 2,040 without widening. The regeneration test checks byte-identical repeated fits against committed JSON.
+- **Old → refit centers** (game-space x/y, rounded to one decimal; Bind/Icebox callout anchors are unchanged):
+
+  | Map | Site | Phase 2 center | Phase 2.1 center |
+  |---|---|---:|---:|
+  | Abyss | A | `[4668.6, -472.4]` | `[4669.2, -474.9]` |
+  | Ascent | A | `[5677.9, -7044.2]` | `[5680.2, -7045.6]` |
+  | Ascent | B | `[-3615.3, -7263.0]` | `[-3616.4, -7263.1]` |
+  | Corrode | A | `[4112.5, -2274.4]` | `[4107.9, -2275.1]` |
+  | Haven | B | `[1815.1, -9064.0]` | `[1815.0, -9064.2]` |
+  | Haven | C | `[-2516.8, -9198.0]` | `[-2516.7, -9197.7]` |
+  | Lotus | A | `[7696.6, 5980.4]` | `[7697.6, 5982.8]` |
+  | Lotus | B | `[6690.3, 212.1]` | `[6690.2, 212.0]` |
+  | Lotus | C | `[6229.8, -4813.7]` | `[6229.8, -4812.9]` |
+  | Pearl | B | `[6575.2, -4115.1]` | `[6574.3, -4115.1]` |
+  | Sunset | A | `[2111.4, 3934.7]` | `[2112.8, 3934.0]` |
+  | Sunset | B | `[862.8, -4621.9]` | `[866.7, -4621.7]` |
+
+- **Containment caution:** The fresh refit report still places Ascent at 361/379 held-out plants (95.25%), the lowest qualifying-map result and only 0.25 percentage points above threshold. This is fragile; Phase 3 must not treat it as comfortably clear. No radii were adjusted to rescue the held-out score.
