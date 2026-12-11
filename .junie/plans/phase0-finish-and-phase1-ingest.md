@@ -38,7 +38,7 @@ The builder is Junie throughout, on the same model from Phase 0 to Phase 6. The 
 - Infer `plant_site` from the plant-event planter position; if unavailable, use the centroid of attackers within 1,500 units of the planter's snapshot position. If the planter is absent from the snapshot, use the centroid of alive attackers only when every alive attacker has a position and is within 2,000 units of that centroid; otherwise leave the site null. Phase 1 uses per-map DBSCAN clusters (`eps=1,500`, `min_samples=1`), deterministic centroid ordering, and nearest-cluster assignment. Set the site null when the nearest two clusters are within 10% distance; store `plant_site_source='inferred'`, the geometric distance-margin `plant_site_confidence`, candidate coordinates (`plant_x`, `plant_y`), and `plant_position_source`. Report null counts per map; target under 2% per map.
 - The full ingest takes under 30 minutes and processed data stays under 2 GB. Both are measured and reported.
 - Any target that is missed is reported honestly. Tests are never tuned and results are never hard-coded.
-- **Phase 2 follow-up:** build named site regions from Valorant API callouts plus plant-position clusters; test that at least 95% of plants land inside a site region.
+- **Phase 2 exit criteria:** build named site regions from Valorant API callouts plus plant-position clusters; test that at least 95% of plants land inside a site region; achieve a plant-site null rate under 2% on every map and remove the strict xfail from `test_plant_site_null_rates`.
 
 ### Non-Functional Requirements
 - Files are streamed with `zstandard`. Nothing is ever fully decompressed.
@@ -50,12 +50,12 @@ The builder is Junie throughout, on the same model from Phase 0 to Phase 6. The 
 ### Current Implementation
 - `backend/pyproject.toml`: package `counterplay` (setuptools, uv, Python 3.11+) with the runtime dependencies already installed: zstandard, polars, duckdb, pyarrow, and the rest. Pytest runs from `backend/tests`.
 - `backend/counterplay/config.py` provides `data_dir()` from `STL_DATA_DIR`. The Phase 1 `ingest/` reader, parser, supplement join, and CLI are implemented; `models/`, `stats/` and `api/` remain empty.
-- The Phase 0 suite previously passed (4 tests); the current backend suite passes 21 tests, including all required processed-data checks and the per-map site-null report. Step 6 remains active for its checkpoint commit, push/tag, and external review prompt.
-- Full ingest processed 857 series, 2,081 games, 42,569 rounds, 297,648 kills, 1,516,719 casts, 290,310 plant-snapshot rows, and 85,138 economy rows in 272.07 seconds. The CLI reports 143.60 MiB; `du -sh data/processed` reports 153M. Preliminary checks: zero valid-game round-integrity errors; all 29,031 planted rounds have 10 snapshot rows; site nulls range from 0% to 0.55% by map.
+- The Phase 0 suite previously passed (4 tests); the latest Phase 1 backend run has 24 passed and 1 strict xfail for the computed plant-site null-rate target. Phase 2 must bring every map below 2% nulls and remove that xfail.
+- The latest full ingest processed 857 series, 2,081 games, 42,569 rounds, 297,648 kills, 1,516,719 casts, 295,670 plant-snapshot rows, and 85,138 economy rows in 276.70 seconds. The CLI reports 144.03 MiB; `du -sh data/processed` reports 153M. Valid-game round integrity passed; 8/29,575 planted rounds lack an exact 10-player snapshot; site nulls range from 0% to 6.26% by map (Bind 3.48%, Icebox 6.26%).
 - `scripts/check-no-data.sh` runs through `.githooks/pre-commit`, with `core.hooksPath` set to `.githooks`.
 - `frontend/` holds the Vite React TS scaffold and builds cleanly.
 - The Phase 0 checkpoint is pushed; `phase-0` points to `57ba68b`, and `main` includes the later IntelliJ-root correction. The sibling data repo is sparse-checked out with `val`, `val-ability-supplements`, and `meta`; `docs/data-format.md` records the inspected schema and approved inferred plant-site method.
-- This session's plan and format-note edits are uncommitted. The pre-existing `.idea/vcs.xml` deletion remains untouched.
+- The tracked `.idea/vcs.xml` deletion has been restored; the Phase 1 null-rate disposition and Phase 2 exit gate are recorded below.
 
 ### Data contract (from the starter repo's AGENTS.md)
 - `val/events_{seriesId}_grid.jsonl.zst`: one envelope per line with keys `id, correlationId, occurredAt, seriesId, sequenceNumber, events[]`. Event keys are `id, type, actor, action, target, seriesState, seriesStateDelta, includesFullState`, with `type == actor.type-action-target.type`.
@@ -120,7 +120,7 @@ docs/data-format.md                                      (new)
 - `test_first_kills`: NRG got 14 of 15 first kills.
 - `test_snapshots`: no more than 1% of plants are missing an exact 10-active-player snapshot.
 - Plant-site inference output reports null counts by map and targets under 2% null per map.
-- Phase 2 validation target: at least 95% of plant positions are inside their named site region.
+- Phase 2 validation targets: at least 95% of plant positions are inside their named site region; plant-site null rate under 2% on every map, with `test_plant_site_null_rates` xfail removed.
 - Measure the ingest time (under 30 minutes) and the `du` of `data/processed/` (under 2 GB), and print both in the report.
 
 ### Edge Cases
@@ -183,3 +183,9 @@ Fix validated review findings, record transparent data-quality counts, run a fre
 - Report winnerless rounds dropped, the series with no games, and known kill/cast/economy data gaps in tests or build log.
 - Run the full ingest, all backend tests, `scripts/check-no-data.sh`, and the tracked-data scan; update `docs/build-log.md` with accepted findings and actual results.
 - Explicitly stage only intended files, commit with the requested message, push `main`, and report the commit hash and reviewer prompt.
+
+### ✓ Step 8: Defer the plant-site null-rate target to Phase 2
+Preserve the computed under-2% per-map assertion as a strict expected failure until Phase 2 site regions resolve the known Bind and Icebox misses.
+- Mark `test_plant_site_null_rates` with `xfail(strict=True)` and the owner's exact reason; do not weaken its assertions.
+- Add "plant_site null rate under 2% on every map, xfail removed" as a Phase 2 exit criterion and record the current miss in `docs/build-log.md`.
+- Restore the tracked `.idea/vcs.xml` and verify the backend tests and no-data/whitespace checks.
