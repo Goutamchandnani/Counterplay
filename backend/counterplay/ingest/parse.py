@@ -17,7 +17,11 @@ from sklearn.cluster import DBSCAN
 from counterplay.config import data_dir
 from counterplay.ingest.casts import parse_casts
 from counterplay.ingest.reader import iter_envelopes
-from counterplay.maps import assign_centroid_site, assign_named_site
+from counterplay.maps import (
+    assign_centroid_site,
+    assign_named_site,
+    inside_named_site_region,
+)
 
 
 SITE_CLUSTER_EPSILON = 1500.0
@@ -72,6 +76,7 @@ ROUNDS_SCHEMA = {
     "plant_site": pl.String,
     "plant_site_source": pl.String,
     "plant_site_confidence": pl.Float64,
+    "plant_site_in_region": pl.Boolean,
     "plant_time_s": pl.Float64,
     "defused": pl.Boolean,
     "started_at": pl.String,
@@ -548,6 +553,7 @@ def _new_round(
         "plant_site": None,
         "plant_site_source": None,
         "plant_site_confidence": None,
+        "plant_site_in_region": None,
         "plant_time_s": None,
         "defused": False,
         "started_at": started_at,
@@ -1114,20 +1120,25 @@ def parse_series(series_id: str | int, root: Path | None = None) -> dict[str, pl
         position = round_record.pop("_plant_position", None)
         if position is None:
             continue
+        in_region = inside_named_site_region(
+            position[0], position[1], round_record["_map"]
+        )
         if round_record["plant_position_source"] == "alive_attacker_centroid":
             site, confidence, rejected = assign_centroid_site(
                 position[0], position[1], round_record["_map"]
             )
-            round_record["plant_site_source"] = (
-                "centroid_rejected" if rejected else "inferred"
-            )
+            site_source = "centroid_rejected" if rejected else "inferred"
         else:
             site, confidence = assign_named_site(
                 position[0], position[1], round_record["_map"]
             )
-            round_record["plant_site_source"] = "inferred"
+            site_source = "inferred"
+        if not in_region and site_source != "centroid_rejected":
+            site_source = "nearest_outside_region"
         round_record["plant_site"] = site
+        round_record["plant_site_source"] = site_source
         round_record["plant_site_confidence"] = confidence
+        round_record["plant_site_in_region"] = in_region
 
     game_session_by_id = {
         str(row.get("game_id")): _integer(row.get("session")) or 1 for row in game_metadata_rows

@@ -154,6 +154,7 @@ def _plant_position_report(processed_tables):
             "geometry_null": 0,
             "contained": 0,
             "centroid_rejected": 0,
+            "nearest_outside_region": 0,
             "heldout_positioned": 0,
             "heldout_contained": 0,
             "sources": Counter(),
@@ -172,11 +173,20 @@ def _plant_position_report(processed_tables):
         stats["sources"][source or "unresolved"] += 1
         stats["centroid_rejected"] += row["plant_site_source"] == "centroid_rejected"
         if not has_position:
+            assert row["plant_site_in_region"] is None
             stats["missing_position"] += 1
             continue
         stats["positioned"] += 1
         stats["geometry_null"] += row["plant_site"] is None
         contained = inside_named_site_region(row["plant_x"], row["plant_y"], game["map"])
+        assert row["plant_site_in_region"] is contained
+        if not contained and row["plant_site_source"] != "centroid_rejected":
+            assert row["plant_site_source"] == "nearest_outside_region"
+        if contained:
+            assert row["plant_site_source"] != "nearest_outside_region"
+        stats["nearest_outside_region"] += (
+            row["plant_site_source"] == "nearest_outside_region"
+        )
         stats["contained"] += contained
         held_out = (
             game["session_valid"]
@@ -206,6 +216,7 @@ def test_plant_site_null_rates(processed_tables):
         print(
             f"{map_name}: plants={plants}; sources[{sources}]; "
             f"centroid_rejected={stats['centroid_rejected']}; "
+            f"nearest_outside_region={stats['nearest_outside_region']}; "
             f"geometry_null={geometry_null}/{positioned} ({geometry_null_rate:.2%}); "
             f"missing_position={missing_position}/{plants} ({missing_position_rate:.2%}); "
             f"containment={stats['contained']}/{positioned} ({containment_rate:.2%})"
@@ -234,6 +245,7 @@ def test_plant_site_region_containment(processed_tables):
         if not has_position:
             continue
         contained = inside_named_site_region(row["plant_x"], row["plant_y"], game["map"])
+        assert row["plant_site_in_region"] is contained
         stats["positioned"] += 1
         stats["contained"] += contained
         held_out = (

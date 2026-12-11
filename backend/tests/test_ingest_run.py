@@ -171,6 +171,7 @@ def test_full_ingest_processes_series_and_assigns_cached_named_sites(tmp_path, c
         ("s2", site_b.center_x + 100, site_b.center_y, None),
         ("s3", site_a.center_x, site_a.center_y, None),
         ("s4", 0, 0, None),
+        ("s5", site_a.center_x + site_a.radius + 100, site_a.center_y, None),
     )
     for index, (series_id, plant_x, plant_y, defuser_position) in enumerate(test_plants, start=1):
         game_id = f"game-{series_id}"
@@ -219,17 +220,17 @@ def test_full_ingest_processes_series_and_assigns_cached_named_sites(tmp_path, c
 
     row_counts, _ = _write_full_ingest(root, output_dir, workers=2)
 
-    assert row_counts["series"] == 4
-    assert row_counts["games"] == 4
-    assert row_counts["rounds"] == 4
-    assert row_counts["kills"] == 4
-    assert row_counts["plant_snapshots"] == 40
+    assert row_counts["series"] == 5
+    assert row_counts["games"] == 5
+    assert row_counts["rounds"] == 5
+    assert row_counts["kills"] == 5
+    assert row_counts["plant_snapshots"] == 50
     assert all((output_dir / f"{name}.parquet").is_file() for name in TABLE_NAMES)
     series = pl.read_parquet(output_dir / "series.parquet")
     rounds = pl.read_parquet(output_dir / "rounds.parquet")
     labels = {row["series_id"]: row["plant_site"] for row in rounds.to_dicts()}
     rounds_by_series = {row["series_id"]: row for row in rounds.to_dicts()}
-    assert rounds["planted"].to_list() == [True, True, True, True]
+    assert rounds["planted"].to_list() == [True, True, True, True, True]
     assert rounds_by_series["s1"]["plant_position_source"] == "defuser_start"
     assert rounds_by_series["s2"]["plant_position_source"] == "alive_attacker_centroid"
     assert rounds_by_series["s3"]["plant_position_source"] == "alive_attacker_centroid"
@@ -239,15 +240,24 @@ def test_full_ingest_processes_series_and_assigns_cached_named_sites(tmp_path, c
     assert rounds_by_series["s4"]["plant_position_source"] == "alive_attacker_centroid"
     assert rounds_by_series["s4"]["plant_site"] is None
     assert rounds_by_series["s4"]["plant_site_source"] == "centroid_rejected"
+    assert rounds_by_series["s4"]["plant_site_in_region"] is False
+    assert rounds_by_series["s5"]["plant_site"] == "A"
+    assert rounds_by_series["s5"]["plant_site_source"] == "nearest_outside_region"
+    assert rounds_by_series["s5"]["plant_site_confidence"] == 0.0
+    assert rounds_by_series["s5"]["plant_site_in_region"] is False
     snapshots = pl.read_parquet(output_dir / "plant_snapshots.parquet")
     assert snapshots.filter(pl.col("player_id") == "s1-p0-1")["alive"].to_list() == [False]
-    assert snapshots.filter(pl.col("alive"))["alive"].len() == 36
+    assert snapshots.filter(pl.col("alive"))["alive"].len() == 45
     assert snapshots.filter(pl.col("player_id") == "s1-bench").is_empty()
     assert labels["s1"] == labels["s2"] == "B"
-    assert labels["s3"] == "A"
+    assert labels["s3"] == labels["s5"] == "A"
     assert all(
         row["plant_site_source"] == "inferred"
         for series_id, row in rounds_by_series.items()
-        if series_id != "s4"
+        if series_id in {"s1", "s2", "s3"}
+    )
+    assert all(
+        rounds_by_series[series_id]["plant_site_in_region"] is True
+        for series_id in ("s1", "s2", "s3")
     )
     assert "planter_event: 0" in capsys.readouterr().out
