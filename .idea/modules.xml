@@ -2,7 +2,7 @@
 <project version="4">
   <component name="ProjectModuleManager">
     <modules>
-      <module fileurl="file://$PROJECT_DIR$/.idea/Counterplay.iml" filepath="$PROJECT_DIR$/.idea/Counterplay.iml" />
+      <module fileurl="file://$PROJECT_DIR$/.idea/counterplay.iml" filepath="$PROJECT_DIR$/.idea/counterplay.iml" />
     </modules>
   </component>
 </project>
