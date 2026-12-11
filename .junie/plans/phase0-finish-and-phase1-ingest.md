@@ -130,7 +130,7 @@ The Phase 0 tree is clean, all checks are green, and it is ready to commit.
 - Strip the trailing blank line from `AGENTS.md`.
 - Run `cd backend && uv run pytest`, `cd frontend && npm run build`, `sh scripts/check-no-data.sh` and `git diff --cached --check`. All must be clean.
 
-### * Step 2: Commit, push and tag Phase 0, then stop for review
+### ✓ Step 2: Commit, push and tag Phase 0, then stop for review
 Phase 0 is on GitHub as `phase-0`, the reviewer prompt has been printed, and work pauses for the owner's "go".
 - Update `docs/build-log.md`: builder Junie, reviewer Claude Opus (pending), problems hit (the egg-info, duplicate module and EOF fixes).
 - `git commit -m "phase-0: project skeleton"`, then `git push origin main`, `git tag phase-0` and `git push origin phase-0`. If the push fails, stop and report.
