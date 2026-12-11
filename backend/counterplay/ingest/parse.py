@@ -53,6 +53,7 @@ GAMES_SCHEMA = {
     "winner": pl.String,
     "started_at": pl.String,
     "patch": pl.String,
+    "unscored_rounds_dropped": pl.Int64,
 }
 ROUNDS_SCHEMA = {
     "game_id": pl.String,
@@ -92,6 +93,7 @@ KILLS_SCHEMA = {
     "victim_x": pl.Float64,
     "victim_y": pl.Float64,
     "weapon": pl.String,
+    "grid_first_kill": pl.Boolean,
     "first_kill": pl.Boolean,
 }
 PLANT_SNAPSHOTS_SCHEMA = {
@@ -234,6 +236,65 @@ def infer_plant_position(
     ):
         return alive_centroid, "alive_attacker_centroid"
     return None, None
+
+
+def _merge_plant_snapshot_state(
+    partial_state: dict[str, Any] | None,
+    round_start_state: dict[str, Any] | None,
+    attacking_team: str | None,
+    dead_player_ids: set[str],
+) -> dict[str, Any] | None:
+    if not isinstance(partial_state, dict):
+        return None
+
+    start_teams = {
+        str(team.get("id")): team
+        for team in (round_start_state or {}).get("teams", [])
+        if isinstance(team, dict) and team.get("id") is not None
+    }
+    partial_teams = [team for team in partial_state.get("teams", []) if isinstance(team, dict)]
+    merged_teams = []
+    for team in partial_teams:
+        merged_team = team.copy()
+        team_id = str(team.get("id")) if team.get("id") is not None else None
+        start_team = start_teams.get(team_id or "", {})
+        if not merged_team.get("side"):
+            side = start_team.get("side")
+            if not side and attacking_team and team_id:
+                side = "attacker" if team_id == attacking_team else "defender"
+            if side:
+                merged_team["side"] = side
+
+        start_players = {
+            str(player.get("id")): player
+            for player in start_team.get("players", [])
+            if isinstance(player, dict) and player.get("id") is not None
+        }
+        merged_players = []
+        for player in team.get("players", []):
+            if not isinstance(player, dict):
+                continue
+            merged_player = player.copy()
+            player_id = str(player.get("id")) if player.get("id") is not None else None
+            start_player = start_players.get(player_id or "", {})
+            if merged_player.get("participationStatus") is None:
+                participation_status = start_player.get("participationStatus")
+                if participation_status is not None:
+                    merged_player["participationStatus"] = participation_status
+            if player_id and not isinstance(merged_player.get("alive"), bool):
+                if player_id in dead_player_ids:
+                    merged_player["alive"] = False
+                else:
+                    initial_alive = start_player.get("alive")
+                    if isinstance(initial_alive, bool):
+                        merged_player["alive"] = initial_alive
+            merged_players.append(merged_player)
+        merged_team["players"] = merged_players
+        merged_teams.append(merged_team)
+
+    merged_state = partial_state.copy()
+    merged_state["teams"] = merged_teams
+    return merged_state
 
 
 def fit_site_clusters(
@@ -549,8 +610,32 @@ def _kill_row(
         "victim_x": victim_position[0] if victim_position else None,
         "victim_y": victim_position[1] if victim_position else None,
         "weapon": _kill_weapon(actor),
-        "first_kill": (actor_state.get("round") or {}).get("firstKill") is True,
+        "grid_first_kill": (actor_state.get("round") or {}).get("firstKill") is True,
+        "first_kill": False,
     }
+
+
+def _normalize_first_kills(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    normalized_rows = [row.copy() for row in rows]
+    by_round = defaultdict(list)
+    for index, row in enumerate(normalized_rows):
+        row["first_kill"] = False
+        if row.get("round_number") is None:
+            continue
+        key = (row["session"], row["game_id"], row["round_number"])
+        by_round[key].append((index, row))
+
+    for round_kills in by_round.values():
+        first_index, _ = min(
+            round_kills,
+            key=lambda item: (
+                not bool(item[1].get("occurred_at")),
+                item[1].get("occurred_at") or "",
+                item[0],
+            ),
+        )
+        normalized_rows[first_index]["first_kill"] = True
+    return normalized_rows
 
 
 def parse_series(series_id: str | int, root: Path | None = None) -> dict[str, pl.DataFrame]:
@@ -582,6 +667,8 @@ def parse_series(series_id: str | int, root: Path | None = None) -> dict[str, pl
     plant_candidates_by_round = {}
     current_game_by_session: dict[int, str] = {}
     current_round_by_game: dict[tuple[int, str], int] = {}
+    round_start_state_by_key = {}
+    dead_player_ids_by_round = defaultdict(set)
     clock_by_game = {}
     clock_origin_by_round = {}
     clock_origin_pending = set()
@@ -632,6 +719,7 @@ def parse_series(series_id: str | int, root: Path | None = None) -> dict[str, pl
                         )
                         round_record["started_at"] = occurred_at
                         game_state = actor.get("state") or {}
+                        round_start_state_by_key[round_key] = game_state
                         teams = game_state.get("teams") or []
                         attacking_team = next(
                             (
@@ -699,11 +787,19 @@ def parse_series(series_id: str | int, root: Path | None = None) -> dict[str, pl
                 round_record["winner"] = winner_id
                 round_record["win_condition"] = (actor.get("state") or {}).get("round", {}).get("winType")
             elif event_type == "player-killed-player":
-                kills.append(
-                    _kill_row(event, occurred_at or "", series_id, session, game_id, round_number, t_s)
+                kill_row = _kill_row(
+                    event, occurred_at or "", series_id, session, game_id, round_number, t_s
                 )
-            elif event_type == "player-completed-plantBomb":
-                game_state = _game_from_state(event, game_id)
+                kills.append(kill_row)
+                if kill_row["victim_id"] is not None:
+                    dead_player_ids_by_round[round_key].add(kill_row["victim_id"])
+            elif event_type in {"player-completed-plantBomb", "team-completed-plantBomb"}:
+                game_state = _merge_plant_snapshot_state(
+                    _game_from_state(event, game_id),
+                    round_start_state_by_key.get(round_key),
+                    round_record["attacking_team"],
+                    dead_player_ids_by_round[round_key],
+                )
                 plant_position, position_source = infer_plant_position(actor, game_state)
                 round_record["planted"] = True
                 round_record["plant_time_s"] = t_s
@@ -765,8 +861,27 @@ def parse_series(series_id: str | int, root: Path | None = None) -> dict[str, pl
                     "occurred_at": occurred_at,
                 }
 
+    for round_record in rounds_by_key.values():
+        if round_record["defused"] or round_record["win_condition"] in {
+            "bombDefused",
+            "bombExploded",
+        }:
+            round_record["planted"] = True
+
+    dropped_rounds_by_game = defaultdict(int)
+    for (session, game_id, _), round_record in rounds_by_key.items():
+        metadata = game_meta.get((session, game_id), {})
+        if not _boolean(metadata.get("session_valid")):
+            continue
+        team_ids = {metadata.get("team1_id"), metadata.get("team2_id")}
+        if round_record.get("winner") not in team_ids:
+            dropped_rounds_by_game[(session, game_id)] += 1
+    for game_row in game_rows:
+        game_key = (game_row["session"], game_row["game_id"])
+        game_row["unscored_rounds_dropped"] = dropped_rounds_by_game[game_key]
+
     normalized_rounds, round_number_map = _normalize_completed_rounds(rounds_by_key, game_meta)
-    kills = _remap_event_rows(kills, round_number_map)
+    kills = _normalize_first_kills(_remap_event_rows(kills, round_number_map))
     snapshot_rows = [
         row
         for player_rows in snapshots_by_round.values()

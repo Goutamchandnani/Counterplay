@@ -175,3 +175,11 @@ All five required Phase 1 tests pass (or any miss is documented), per-map plant-
 - Run the whole `uv run pytest`. Commit `phase-1: ingest tests`.
 - Update `docs/build-log.md` with timings, sizes and any misses with explanations.
 - Push `main`, tag and push `phase-1`, print the reviewer prompt, and stop for "go".
+
+### * Step 7: Apply Phase 1 review fixes and publish
+Fix validated review findings, record transparent data-quality counts, run a fresh full ingest and the backend suite, then commit as `phase-1: review fixes` and push `main` without moving the existing phase tag.
+- Recognize team-level plant completion; ensure bomb-outcome rounds and `defused` rounds cannot remain unplanted, and test that invariant against all rounds.
+- Derive one first kill per round from the earliest timed kill when GRID flags are missing or duplicated; document the tie/definition and verify Corrode's 14/15 result.
+- Report winnerless rounds dropped, the series with no games, and known kill/cast/economy data gaps in tests or build log.
+- Run the full ingest, all backend tests, `scripts/check-no-data.sh`, and the tracked-data scan; update `docs/build-log.md` with accepted findings and actual results.
+- Explicitly stage only intended files, commit with the requested message, push `main`, and report the commit hash and reviewer prompt.

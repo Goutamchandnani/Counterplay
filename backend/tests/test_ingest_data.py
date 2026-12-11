@@ -33,6 +33,28 @@ def test_round_integrity(processed_tables):
         assert (score_a, score_b) == (game["score_a"], game["score_b"]), game["game_id"]
 
 
+def test_first_kill_is_unique_and_earliest_per_round(processed_tables):
+    kills_by_round = defaultdict(list)
+    for row in processed_tables["kills"].to_dicts():
+        if row["round_number"] is not None:
+            key = (row["game_id"], row["session"], row["round_number"])
+            kills_by_round[key].append(row)
+
+    assert kills_by_round
+    for key, kills in kills_by_round.items():
+        first_kills = [row for row in kills if row["first_kill"]]
+        assert len(first_kills) == 1, key
+        earliest = min(
+            enumerate(kills),
+            key=lambda item: (
+                not bool(item[1]["occurred_at"]),
+                item[1]["occurred_at"] or "",
+                item[0],
+            ),
+        )[1]
+        assert first_kills[0]["grid_event_id"] == earliest["grid_event_id"], key
+
+
 def test_known_match(processed_tables):
     games = processed_tables["games"].to_dicts()
     rounds = processed_tables["rounds"].to_dicts()
@@ -107,6 +129,18 @@ def test_snapshots(processed_tables):
     assert len(missing) / len(planted_rounds) <= 0.01
 
 
+def test_bomb_outcomes_and_defuses_are_planted(processed_tables):
+    unplanted = [
+        row
+        for row in processed_tables["rounds"].to_dicts()
+        if (row["defused"] or row["win_condition"] in {"bombDefused", "bombExploded"})
+        and not row["planted"]
+    ]
+    print(f"Bomb-outcome or defused rounds missing plant flag: {len(unplanted)}")
+
+    assert not unplanted
+
+
 def test_plant_site_null_rates(processed_tables):
     games = _game_lookup(processed_tables["games"].to_dicts())
     planted_rounds = [row for row in processed_tables["rounds"].to_dicts() if row["planted"]]
@@ -117,8 +151,71 @@ def test_plant_site_null_rates(processed_tables):
             by_map[game["map"]].append(row)
 
     assert by_map
+    missed_targets = []
     for map_name, rows in sorted(by_map.items()):
         missing = sum(row["plant_site"] is None for row in rows)
         rate = missing / len(rows)
         print(f"{map_name}: inferred site nulls {missing}/{len(rows)} ({rate:.2%})")
-        assert rate < 0.02, map_name
+        if rate >= 0.02:
+            missed_targets.append(f"{map_name}: {missing}/{len(rows)} ({rate:.2%})")
+    assert not missed_targets, "Plant-site null target missed: " + "; ".join(missed_targets)
+
+
+def test_ingest_data_quality_report(processed_tables):
+    series = processed_tables["series"].to_dicts()
+    games = processed_tables["games"].to_dicts()
+    rounds = processed_tables["rounds"].to_dicts()
+    kills = processed_tables["kills"].to_dicts()
+    casts = processed_tables["casts"].to_dicts()
+    game_lookup = _game_lookup(games)
+    game_series = {game["series_id"] for game in games}
+    series_without_games = sorted(
+        row["series_id"] for row in series if row["series_id"] not in game_series
+    )
+    dropped_rounds = sum(
+        game["unscored_rounds_dropped"] or 0
+        for game in games
+        if game["session_valid"]
+    )
+    renumbered_rounds = sum(
+        row["round_number"] != row["source_round_number"]
+        and (game := game_lookup.get((row["game_id"], row["session"]))) is not None
+        and game["session_valid"]
+        for row in rounds
+    )
+    raw_first_kills_by_round = defaultdict(int)
+    for row in kills:
+        game = game_lookup.get((row["game_id"], row["session"]))
+        if game and game["session_valid"] and row["round_number"] is not None:
+            key = (row["game_id"], row["session"], row["round_number"])
+            raw_first_kills_by_round[key] += bool(row["grid_first_kill"])
+    duplicate_grid_first_kill_rounds = sum(
+        count > 1 for count in raw_first_kills_by_round.values()
+    )
+    missing_grid_first_kill_rounds = sum(
+        count == 0 for count in raw_first_kills_by_round.values()
+    )
+    valid_round_keys = {
+        (row["game_id"], row["session"], row["round_number"])
+        for row in rounds
+        if (game := game_lookup.get((row["game_id"], row["session"]))) is not None
+        and game["session_valid"]
+    }
+    valid_rounds_without_kills = len(valid_round_keys - set(raw_first_kills_by_round))
+    missing_win_conditions = sum(row["win_condition"] is None for row in rounds)
+
+    print(f"Series without game rows: {series_without_games}")
+    print(f"Valid-session unscored rounds dropped: {dropped_rounds}")
+    print(f"Valid-session rounds renumbered: {renumbered_rounds}")
+    print(
+        "Valid rounds with duplicate/missing GRID firstKill flags: "
+        f"{duplicate_grid_first_kill_rounds}/{missing_grid_first_kill_rounds}"
+    )
+    print(f"Valid rounds without any kill event: {valid_rounds_without_kills}")
+    print(f"Kills without weapon: {sum(row['weapon'] is None for row in kills)}")
+    print(f"Casts without round number: {sum(row['round_number'] is None for row in casts)}")
+    print(f"Casts not matched to GRID events: {sum(not row['in_grid'] for row in casts)}")
+    print(f"Rounds without win condition: {missing_win_conditions}")
+
+    assert dropped_rounds >= 0
+    assert all(game["unscored_rounds_dropped"] >= 0 for game in games)

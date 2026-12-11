@@ -30,6 +30,25 @@ def _write_feed(path, series_id, game_id, plant_x):
             }
             players.append(player)
             team["players"].append(player)
+    bench_id = f"{series_id}-bench"
+    teams[0]["players"].append(
+        {
+            "id": bench_id,
+            "position": {"x": plant_x - 100, "y": 0},
+            "alive": False,
+            "participationStatus": "inactive",
+        }
+    )
+    plant_teams = [
+        {
+            "id": team["id"],
+            "players": [
+                {"id": player["id"], "position": player["position"]}
+                for player in team["players"]
+            ],
+        }
+        for team in teams
+    ]
 
     envelopes = [
         {"sequenceNumber": 1, "occurredAt": "2025-01-01T00:00:00Z", "events": [{"type": "grid-started-feed"}]},
@@ -51,22 +70,49 @@ def _write_feed(path, series_id, game_id, plant_x):
         },
         {
             "sequenceNumber": 4,
-            "occurredAt": "2025-01-01T00:00:10Z",
+            "occurredAt": "2025-01-01T00:00:05Z",
             "events": [
                 {
-                    "id": f"{series_id}-plant",
-                    "type": "player-completed-plantBomb",
+                    "id": f"{series_id}-kill",
+                    "type": "player-killed-player",
                     "actor": {
-                        "id": players[0]["id"],
-                        "state": {"game": {"position": {"x": plant_x, "y": 0}}},
+                        "id": players[5]["id"],
+                        "state": {
+                            "teamId": "team-b",
+                            "game": {"position": players[5]["position"]},
+                            "round": {"firstKill": True},
+                        },
                     },
-                    "includesFullState": True,
-                    "seriesState": {"games": [{"id": game_id, "teams": teams}]},
+                    "target": {
+                        "id": players[1]["id"],
+                        "state": {
+                            "teamId": "team-a",
+                            "game": {"position": players[1]["position"]},
+                        },
+                    },
                 }
             ],
         },
         {
             "sequenceNumber": 5,
+            "occurredAt": "2025-01-01T00:00:10Z",
+            "events": [
+                {
+                    "id": f"{series_id}-plant",
+                    "type": "team-completed-plantBomb",
+                    "actor": {
+                        "id": "team-a",
+                        "type": "team",
+                        "state": {"game": {}, "round": {}, "side": "attacker"},
+                    },
+                    "target": {"type": "plantBomb"},
+                    "includesFullState": False,
+                    "seriesState": {"games": [{"id": game_id, "teams": plant_teams}]},
+                }
+            ],
+        },
+        {
+            "sequenceNumber": 6,
             "occurredAt": "2025-01-01T00:00:20Z",
             "events": [
                 {
@@ -140,10 +186,21 @@ def test_full_ingest_processes_all_series_and_assigns_global_clusters(tmp_path):
     assert row_counts["series"] == 3
     assert row_counts["games"] == 3
     assert row_counts["rounds"] == 3
+    assert row_counts["kills"] == 3
     assert row_counts["plant_snapshots"] == 30
     assert all((output_dir / f"{name}.parquet").is_file() for name in TABLE_NAMES)
     series = pl.read_parquet(output_dir / "series.parquet")
     rounds = pl.read_parquet(output_dir / "rounds.parquet")
     labels = {row["series_id"]: row["plant_site"] for row in rounds.to_dicts()}
+    assert rounds["planted"].to_list() == [True, True, True]
+    assert rounds["plant_position_source"].to_list() == [
+        "alive_attacker_centroid",
+        "alive_attacker_centroid",
+        "alive_attacker_centroid",
+    ]
+    snapshots = pl.read_parquet(output_dir / "plant_snapshots.parquet")
+    assert snapshots.filter(pl.col("player_id") == "s1-p0-1")["alive"].to_list() == [False]
+    assert snapshots.filter(pl.col("alive"))["alive"].len() == 27
+    assert snapshots.filter(pl.col("player_id") == "s1-bench").is_empty()
     assert labels["s1"] == labels["s2"] == "cluster_1"
     assert labels["s3"] == "cluster_2"
