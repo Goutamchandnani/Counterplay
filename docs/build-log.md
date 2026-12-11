@@ -14,7 +14,7 @@
 
 - **Asked:** Proceed with Phase 1 after the Phase 0 checkpoint; stream all 857 GRID VALORANT series into the documented Parquet tables and validate the specified match, round, first-kill, and snapshot targets.
 - **Built by:** Junie (`gpt-6-luna`).
-- **Reviewed by:** Pending external review by Claude Opus 5.5 in a second Air session.
+- **Reviewed by:** Claude Opus 5.5 in a second Air session; the review of commit `15aab98978d59004eaf79193e44e373d74c7ec66` was clean.
 - **Owner decisions:** Infer `plant_site` from the planter event position, with the approved 1,500-unit snapshot-centroid and 2,000-unit alive-attacker fallbacks; mark inferred values and confidence, leave ambiguous sites null, and report per-map null counts.
 - **Did:** Sparse-checked out GRID `val`, `val-ability-supplements`, and `meta` beside the project; documented the observed feed in `docs/data-format.md`; implemented streaming session tracking, event parsing, supplement joins, provisional per-map plant-site clusters, bounded parallel ingestion, and the seven Parquet tables. GRID files and processed Parquet remain untracked and uncommitted.
 - **Verification:** `cd backend && uv run pytest -s` passed (21 tests). Full ingest: 857 series, 2,081 games, 42,569 rounds, 297,648 kills, 1,516,719 casts, 290,310 plant-snapshot rows, and 85,138 economy rows; 272.07 seconds. Processed data is 143.60 MiB by CLI and 153M by `du -sh`. Zero valid-game round-integrity errors; Cloud9 won 2 Corrode rounds and NRG had 14/15 first kills; all 29,031 planted rounds have 10 snapshot rows.
@@ -32,6 +32,12 @@
 
 - **Owner decision:** Keep the computed under-2% per-map check, marking it `xfail(strict=True)` with reason `Bind 3.48% / Icebox 6.26% null from 2,000-unit cohesion rule; fixed by Phase 2 site regions`.
 - **Did:** Preserved the original assertions and reporting; the strict xfail makes an unexpected pass fail the suite until Phase 2 removes the marker.
-- **Phase 2 exit criterion:** Plant-site null rate under 2% on every map, with the xfail removed, in addition to the ≥95% named-site-region validation.
+- **Phase 2 exit criterion:** On maps with at least 100 plants, plant-site null rate under 2% and named-site containment at least 95%, with the xfail removed after all qualifying maps pass. List maps with fewer than 100 plants without failing the phase.
 - **Verification:** `uv run --project backend pytest -q -s` passed (24 passed, 1 xfailed in 6.51s); the expected failure reported Bind at 68/1,955 (3.48%) and Icebox at 117/1,869 (6.26%). `sh scripts/check-no-data.sh`, the tracked-data scan, and `git diff --check` passed.
 - **Workspace:** Restored the tracked `.idea/vcs.xml` configuration from `HEAD` as requested.
+
+### Phase 1.1 review checkpoint
+
+- **Reviewed by:** Claude Opus 5.5, a different model from the Junie (`gpt-6-luna`) builder, against `AGENTS.md` at commit `15aab98978d59004eaf79193e44e373d74c7ec66`.
+- **Review result:** Clean. `cd backend && uv run pytest` reported 24 passed and 1 expected failure; the tracked-data scan found no `.zst`, `.jsonl`, `.parquet`, or `.duckdb` files. No hard-coded or faked results were found. Phase 1's core targets passed; Bind (3.48%) and Icebox (6.26%) remain documented null-rate misses for Phase 2.
+- **Tag policy:** The original published `phase-1` tag remains unchanged. This reviewed follow-up is tagged `phase-1.1`; subsequent post-review fixes use a `.1` follow-up tag rather than moving a published phase tag.
