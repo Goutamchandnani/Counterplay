@@ -1,0 +1,734 @@
+"""Parse one GRID VALORANT series into normalized table rows."""
+
+import csv
+from collections import defaultdict
+from dataclasses import dataclass
+from datetime import date
+import math
+from pathlib import Path
+import re
+from typing import Any
+
+import numpy as np
+import polars as pl
+from sklearn.cluster import DBSCAN
+
+from counterplay.config import data_dir
+from counterplay.ingest.casts import parse_casts
+from counterplay.ingest.reader import iter_envelopes
+
+
+SITE_CLUSTER_EPSILON = 1500.0
+PLANTER_ATTACKER_RADIUS = 1500.0
+ALIVE_ATTACKER_COHESION_RADIUS = 2000.0
+SITE_AMBIGUITY_RATIO = 1.1
+
+SERIES_SCHEMA = {
+    "series_id": pl.String,
+    "date": pl.String,
+    "tournament": pl.String,
+    "stage": pl.String,
+    "team_a": pl.String,
+    "team_a_name": pl.String,
+    "team_b": pl.String,
+    "team_b_name": pl.String,
+}
+GAMES_SCHEMA = {
+    "game_id": pl.String,
+    "series_id": pl.String,
+    "session": pl.Int64,
+    "game_number": pl.Int64,
+    "valid": pl.Boolean,
+    "session_valid": pl.Boolean,
+    "map": pl.String,
+    "team_a": pl.String,
+    "team_a_name": pl.String,
+    "team_a_side": pl.String,
+    "score_a": pl.Int64,
+    "team_b": pl.String,
+    "team_b_name": pl.String,
+    "team_b_side": pl.String,
+    "score_b": pl.Int64,
+    "winner": pl.String,
+    "started_at": pl.String,
+    "patch": pl.String,
+}
+ROUNDS_SCHEMA = {
+    "game_id": pl.String,
+    "series_id": pl.String,
+    "session": pl.Int64,
+    "round_number": pl.Int64,
+    "attacking_team": pl.String,
+    "winner": pl.String,
+    "win_condition": pl.String,
+    "planted": pl.Boolean,
+    "plant_x": pl.Float64,
+    "plant_y": pl.Float64,
+    "plant_position_source": pl.String,
+    "plant_site": pl.String,
+    "plant_site_source": pl.String,
+    "plant_site_confidence": pl.Float64,
+    "plant_time_s": pl.Float64,
+    "defused": pl.Boolean,
+    "started_at": pl.String,
+    "ended": pl.Boolean,
+}
+KILLS_SCHEMA = {
+    "game_id": pl.String,
+    "series_id": pl.String,
+    "session": pl.Int64,
+    "round_number": pl.Int64,
+    "t_s": pl.Float64,
+    "occurred_at": pl.String,
+    "grid_event_id": pl.String,
+    "killer_id": pl.String,
+    "killer_team_id": pl.String,
+    "victim_id": pl.String,
+    "victim_team_id": pl.String,
+    "killer_x": pl.Float64,
+    "killer_y": pl.Float64,
+    "victim_x": pl.Float64,
+    "victim_y": pl.Float64,
+    "weapon": pl.String,
+    "first_kill": pl.Boolean,
+}
+PLANT_SNAPSHOTS_SCHEMA = {
+    "game_id": pl.String,
+    "series_id": pl.String,
+    "session": pl.Int64,
+    "round_number": pl.Int64,
+    "player_id": pl.String,
+    "team_id": pl.String,
+    "side": pl.String,
+    "x": pl.Float64,
+    "y": pl.Float64,
+    "alive": pl.Boolean,
+}
+ECONOMY_SCHEMA = {
+    "game_id": pl.String,
+    "series_id": pl.String,
+    "session": pl.Int64,
+    "round_number": pl.Int64,
+    "team_id": pl.String,
+    "side": pl.String,
+    "money": pl.Float64,
+    "loadout_value": pl.Float64,
+    "net_worth": pl.Float64,
+    "occurred_at": pl.String,
+}
+
+
+@dataclass(frozen=True)
+class SiteCluster:
+    site_id: str
+    x: float
+    y: float
+
+
+def _read_csv(path: Path) -> list[dict[str, str]]:
+    with path.open(newline="", encoding="utf-8") as stream:
+        return list(csv.DictReader(stream))
+
+
+def _integer(value: Any) -> int | None:
+    if value in (None, ""):
+        return None
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _number(value: Any) -> float | None:
+    if value in (None, ""):
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    return number if math.isfinite(number) else None
+
+
+def _boolean(value: Any) -> bool:
+    if isinstance(value, bool):
+        return value
+    return str(value).strip().lower() == "true"
+
+
+def _position(value: Any) -> tuple[float, float] | None:
+    if not isinstance(value, dict):
+        return None
+    x = _number(value.get("x"))
+    y = _number(value.get("y"))
+    if x is None or y is None:
+        return None
+    return x, y
+
+
+def _centroid(positions: list[tuple[float, float]]) -> tuple[float, float] | None:
+    if not positions:
+        return None
+    return (
+        sum(position[0] for position in positions) / len(positions),
+        sum(position[1] for position in positions) / len(positions),
+    )
+
+
+def infer_plant_position(
+    actor: dict[str, Any], game_state: dict[str, Any] | None
+) -> tuple[tuple[float, float] | None, str | None]:
+    """Return the owner-approved plant-position proxy and its source."""
+    actor_state = actor.get("state") or {}
+    actor_game = actor_state.get("game") or {}
+    event_position = _position(actor_game.get("position"))
+    if event_position is not None:
+        return event_position, "planter_event"
+    if not isinstance(game_state, dict):
+        return None, None
+
+    planter_id = str(actor.get("id", ""))
+    planter_position = None
+    attacker_positions = []
+    alive_attacker_positions = []
+    alive_attacker_position_missing = False
+    for team in game_state.get("teams") or []:
+        if not isinstance(team, dict):
+            continue
+        is_attacker = str(team.get("side", "")).lower() == "attacker"
+        for player in team.get("players") or []:
+            if not isinstance(player, dict):
+                continue
+            player_id = str(player.get("id", ""))
+            player_position = _position(player.get("position"))
+            if player_id == planter_id:
+                planter_position = player_position
+            if is_attacker and player_position is not None:
+                attacker_positions.append(player_position)
+            if is_attacker and player.get("alive") is True:
+                if player_position is None:
+                    alive_attacker_position_missing = True
+                else:
+                    alive_attacker_positions.append(player_position)
+
+    if planter_position is not None:
+        nearby_attackers = [
+            position
+            for position in attacker_positions
+            if math.dist(position, planter_position) <= PLANTER_ATTACKER_RADIUS
+        ]
+        return _centroid(nearby_attackers), "snapshot_attacker_centroid"
+
+    if alive_attacker_position_missing:
+        return None, None
+    alive_centroid = _centroid(alive_attacker_positions)
+    if alive_centroid is None:
+        return None, None
+    if all(
+        math.dist(position, alive_centroid) <= ALIVE_ATTACKER_COHESION_RADIUS
+        for position in alive_attacker_positions
+    ):
+        return alive_centroid, "alive_attacker_centroid"
+    return None, None
+
+
+def fit_site_clusters(
+    positions_by_map: dict[str, list[tuple[float, float]]],
+    epsilon: float = SITE_CLUSTER_EPSILON,
+) -> dict[str, list[SiteCluster]]:
+    """Build deterministic provisional per-map clusters from plant proxies."""
+    clusters_by_map = {}
+    for map_name, positions in positions_by_map.items():
+        if not positions:
+            continue
+        coordinates = np.asarray(positions, dtype=float)
+        labels = DBSCAN(eps=epsilon, min_samples=1).fit_predict(coordinates)
+        centers = []
+        for label in set(labels):
+            members = coordinates[labels == label]
+            centers.append((float(members[:, 0].mean()), float(members[:, 1].mean())))
+        centers.sort()
+        clusters_by_map[map_name] = [
+            SiteCluster(site_id=f"cluster_{index}", x=x, y=y)
+            for index, (x, y) in enumerate(centers, start=1)
+        ]
+    return clusters_by_map
+
+
+def assign_plant_site(
+    position: tuple[float, float] | None, clusters: list[SiteCluster]
+) -> tuple[str | None, float | None]:
+    """Assign a proxy to its nearest unambiguous cluster and return confidence."""
+    if position is None or not clusters:
+        return None, None
+    distances = sorted(
+        (math.dist(position, (cluster.x, cluster.y)), cluster.site_id)
+        for cluster in clusters
+    )
+    nearest_distance, nearest_site = distances[0]
+    if len(distances) == 1:
+        return nearest_site, 1.0
+    second_distance = distances[1][0]
+    confidence = (
+        (second_distance - nearest_distance) / second_distance
+        if second_distance > 0
+        else 0.0
+    )
+    if second_distance <= SITE_AMBIGUITY_RATIO * nearest_distance:
+        return None, confidence
+    return nearest_site, confidence
+
+
+def _frame(rows: list[dict[str, Any]], schema: dict[str, pl.DataType]) -> pl.DataFrame:
+    if not rows:
+        return pl.DataFrame(schema=schema)
+    return pl.DataFrame(rows, schema=schema, strict=False)
+
+
+def _round_number(round_id: Any) -> int | None:
+    if not isinstance(round_id, str):
+        return None
+    match = re.fullmatch(r"round-(\d+)", round_id)
+    return int(match.group(1)) if match else None
+
+
+def _game_from_state(event: dict[str, Any], game_id: str | None) -> dict[str, Any] | None:
+    if game_id is None:
+        return None
+    state = event.get("seriesState") or {}
+    for game in state.get("games") or []:
+        if isinstance(game, dict) and str(game.get("id")) == game_id:
+            return game
+    return None
+
+
+def _event_clock(event: dict[str, Any], game_id: str | None) -> dict[str, Any] | None:
+    actor = event.get("actor") or {}
+    target = event.get("target") or {}
+    target_state = target.get("state") or {}
+    if target.get("type") == "gameClock" and target_state:
+        return target_state
+    actor_state = actor.get("state") or {}
+    if actor.get("type") == "game" and isinstance(actor_state.get("clock"), dict):
+        return actor_state["clock"]
+    game = _game_from_state(event, game_id)
+    if game and isinstance(game.get("clock"), dict):
+        return game["clock"]
+    return None
+
+
+def _elapsed_seconds(
+    clock: dict[str, Any] | None, origin: tuple[float, bool] | None
+) -> float | None:
+    if clock is None or origin is None:
+        return None
+    current = _number(clock.get("currentSeconds"))
+    if current is None:
+        return None
+    start, ticks_backwards = origin
+    if bool(clock.get("ticksBackwards")) != ticks_backwards:
+        return None
+    elapsed = start - current if ticks_backwards else current - start
+    return max(0.0, elapsed)
+
+
+def _game_row(row: dict[str, str], series_id: str) -> dict[str, Any]:
+    session_valid = _boolean(row.get("session_valid"))
+    return {
+        "game_id": row.get("game_id"),
+        "series_id": series_id,
+        "session": _integer(row.get("session")) or 1,
+        "game_number": _integer(row.get("game_number")),
+        "valid": session_valid,
+        "session_valid": session_valid,
+        "map": (row.get("map") or "").lower() or None,
+        "team_a": row.get("team1_id"),
+        "team_a_name": row.get("team1_name"),
+        "team_a_side": row.get("team1_side"),
+        "score_a": _integer(row.get("team1_score")),
+        "team_b": row.get("team2_id"),
+        "team_b_name": row.get("team2_name"),
+        "team_b_side": row.get("team2_side"),
+        "score_b": _integer(row.get("team2_score")),
+        "winner": row.get("winner_team_id") or None,
+        "started_at": row.get("started_at") or None,
+        "patch": row.get("patch") or None,
+    }
+
+
+def _series_row(
+    row: dict[str, str], game_rows: list[dict[str, str]], series_id: str
+) -> dict[str, Any]:
+    first_game = min(
+        game_rows,
+        key=lambda game: (_integer(game.get("session")) or 1, _integer(game.get("game_number")) or 0),
+        default=None,
+    )
+    team_names = (row.get("teams") or "").split(" vs ", maxsplit=1)
+    team_a_name = first_game.get("team1_name") if first_game else (team_names[0] if team_names else None)
+    team_b_name = first_game.get("team2_name") if first_game else (team_names[1] if len(team_names) > 1 else None)
+    scheduled_start = row.get("scheduled_start") or ""
+    try:
+        series_date = date.fromisoformat(scheduled_start[:10]).isoformat()
+    except ValueError:
+        series_date = None
+    return {
+        "series_id": series_id,
+        "date": series_date,
+        "tournament": row.get("event"),
+        "stage": row.get("stage"),
+        "team_a": first_game.get("team1_id") if first_game else None,
+        "team_a_name": team_a_name,
+        "team_b": first_game.get("team2_id") if first_game else None,
+        "team_b_name": team_b_name,
+    }
+
+
+def _new_round(
+    series_id: str,
+    session: int,
+    game_id: str,
+    round_number: int,
+    game_meta: dict[tuple[int, str], dict[str, str]],
+    started_at: str | None = None,
+) -> dict[str, Any]:
+    game = game_meta.get((session, game_id), {})
+    return {
+        "game_id": game_id,
+        "series_id": series_id,
+        "session": session,
+        "round_number": round_number,
+        "attacking_team": None,
+        "winner": None,
+        "win_condition": None,
+        "planted": False,
+        "plant_x": None,
+        "plant_y": None,
+        "plant_position_source": None,
+        "plant_site": None,
+        "plant_site_source": None,
+        "plant_site_confidence": None,
+        "plant_time_s": None,
+        "defused": False,
+        "started_at": started_at,
+        "ended": False,
+        "_map": (game.get("map") or "").lower(),
+        "_plant_position": None,
+    }
+
+
+def _team_economy_rows(
+    game_state: dict[str, Any] | None,
+    series_id: str,
+    session: int,
+    game_id: str,
+    round_number: int,
+    occurred_at: str,
+) -> list[dict[str, Any]]:
+    rows = []
+    if not game_state:
+        return rows
+    for team in game_state.get("teams") or []:
+        if not isinstance(team, dict):
+            continue
+        rows.append(
+            {
+                "game_id": game_id,
+                "series_id": series_id,
+                "session": session,
+                "round_number": round_number,
+                "team_id": str(team.get("id")) if team.get("id") is not None else None,
+                "side": team.get("side"),
+                "money": _number(team.get("money")),
+                "loadout_value": _number(team.get("loadoutValue")),
+                "net_worth": _number(team.get("netWorth")),
+                "occurred_at": occurred_at,
+            }
+        )
+    return rows
+
+
+def _kill_weapon(actor: dict[str, Any]) -> str | None:
+    state_delta = actor.get("stateDelta") or {}
+    game_delta = state_delta.get("game") or {}
+    weapons = game_delta.get("weaponKills")
+    if isinstance(weapons, dict) and len(weapons) == 1:
+        return str(next(iter(weapons)))
+    return None
+
+
+def _kill_row(
+    event: dict[str, Any],
+    occurred_at: str,
+    series_id: str,
+    session: int,
+    game_id: str,
+    round_number: int | None,
+    t_s: float | None,
+) -> dict[str, Any]:
+    actor = event.get("actor") or {}
+    target = event.get("target") or {}
+    actor_state = actor.get("state") or {}
+    target_state = target.get("state") or {}
+    killer_position = _position((actor_state.get("game") or {}).get("position"))
+    victim_position = _position((target_state.get("game") or {}).get("position"))
+    return {
+        "game_id": game_id,
+        "series_id": series_id,
+        "session": session,
+        "round_number": round_number,
+        "t_s": t_s,
+        "occurred_at": occurred_at,
+        "grid_event_id": event.get("id"),
+        "killer_id": str(actor.get("id")) if actor.get("id") is not None else None,
+        "killer_team_id": str(actor_state.get("teamId")) if actor_state.get("teamId") is not None else None,
+        "victim_id": str(target.get("id")) if target.get("id") is not None else None,
+        "victim_team_id": str(target_state.get("teamId")) if target_state.get("teamId") is not None else None,
+        "killer_x": killer_position[0] if killer_position else None,
+        "killer_y": killer_position[1] if killer_position else None,
+        "victim_x": victim_position[0] if victim_position else None,
+        "victim_y": victim_position[1] if victim_position else None,
+        "weapon": _kill_weapon(actor),
+        "first_kill": (actor_state.get("round") or {}).get("firstKill") is True,
+    }
+
+
+def parse_series(series_id: str | int, root: Path | None = None) -> dict[str, pl.DataFrame]:
+    """Parse one series feed and its metadata/supplement into Polars frames."""
+    series_id = str(series_id)
+    root = Path(root) if root is not None else data_dir()
+    series_rows = [
+        row for row in _read_csv(root / "val" / "series.csv") if row.get("series_id") == series_id
+    ]
+    if not series_rows:
+        raise ValueError(f"Series {series_id} is not listed in val/series.csv")
+    series_row = series_rows[0]
+    game_metadata_rows = [
+        row
+        for row in _read_csv(root / "meta" / "games.csv")
+        if row.get("title") == "val" and row.get("series_id") == series_id
+    ]
+    game_meta = {
+        (_integer(row.get("session")) or 1, str(row.get("game_id"))): row
+        for row in game_metadata_rows
+    }
+    game_rows = [_game_row(row, series_id) for row in game_metadata_rows]
+
+    rounds_by_key: dict[tuple[int, str, int], dict[str, Any]] = {}
+    kills = []
+    snapshots = []
+    economy_by_key = {}
+    ability_event_context = {}
+    plant_candidates = []
+    current_game_by_session: dict[int, str] = {}
+    current_round_by_game: dict[tuple[int, str], int] = {}
+    clock_by_game = {}
+    clock_origin_by_round = {}
+    clock_origin_pending = set()
+
+    feed_path = root / series_row["file"]
+    for envelope in iter_envelopes(feed_path):
+        session = envelope.session_index
+        payload = envelope.payload
+        occurred_at = payload.get("occurredAt")
+        for event in payload.get("events", []):
+            event_type = event.get("type")
+            actor = event.get("actor") or {}
+            target = event.get("target") or {}
+            actor_id = str(actor.get("id")) if actor.get("id") is not None else None
+            target_id = str(target.get("id")) if target.get("id") is not None else None
+
+            if event_type == "series-started-game" and target_id:
+                current_game_by_session[session] = target_id
+            elif event_type == "series-!started-game" and target_id:
+                if current_game_by_session.get(session) == target_id:
+                    current_game_by_session.pop(session, None)
+
+            if event_type == "game-started-round" and actor_id:
+                current_game_by_session[session] = actor_id
+            game_id = current_game_by_session.get(session)
+            if event_type == "game-started-round" and actor_id:
+                game_id = actor_id
+            if event_type in {"game-set-gameClock", "game-ended-round"} and actor.get("type") == "game" and actor_id:
+                game_id = actor_id
+                current_game_by_session[session] = actor_id
+            if game_id is None:
+                continue
+
+            round_key_for_clock = None
+            round_number = current_round_by_game.get((session, game_id))
+            if event_type == "game-started-round":
+                round_number = _round_number(target_id) or round_number
+                if round_number is not None:
+                    current_round_by_game[(session, game_id)] = round_number
+                    round_key_for_clock = (session, game_id, round_number)
+                    clock_origin_by_round.pop(round_key_for_clock, None)
+                    clock_origin_pending.discard(round_key_for_clock)
+                    if (session, game_id) in game_meta:
+                        round_key = (session, game_id, round_number)
+                        round_record = rounds_by_key.setdefault(
+                            round_key,
+                            _new_round(series_id, session, game_id, round_number, game_meta, occurred_at),
+                        )
+                        round_record["started_at"] = occurred_at
+                        game_state = actor.get("state") or {}
+                        teams = game_state.get("teams") or []
+                        attacking_team = next(
+                            (
+                                str(team.get("id"))
+                                for team in teams
+                                if isinstance(team, dict) and str(team.get("side", "")).lower() == "attacker"
+                            ),
+                            None,
+                        )
+                        round_record["attacking_team"] = attacking_team
+                        for economy_row in _team_economy_rows(
+                            game_state, series_id, session, game_id, round_number, occurred_at or ""
+                        ):
+                            key = (session, game_id, round_number, economy_row["team_id"])
+                            economy_by_key[key] = economy_row
+            elif event_type == "round-started-freezetime":
+                round_number = _round_number(actor_id) or round_number
+                if round_number is not None:
+                    current_round_by_game[(session, game_id)] = round_number
+                    round_key_for_clock = (session, game_id, round_number)
+                    clock_origin_by_round.pop(round_key_for_clock, None)
+                    clock_origin_pending.discard(round_key_for_clock)
+                    if (session, game_id) in game_meta:
+                        rounds_by_key.setdefault(
+                            (session, game_id, round_number),
+                            _new_round(series_id, session, game_id, round_number, game_meta, occurred_at),
+                        )
+            else:
+                round_key_for_clock = (
+                    (session, game_id, round_number) if round_number is not None else None
+                )
+
+            clock = _event_clock(event, game_id)
+            if clock:
+                previous = clock_by_game.get((session, game_id), {}).copy()
+                previous.update(clock)
+                clock_by_game[(session, game_id)] = previous
+
+            if event_type == "round-ended-freezetime" and round_key_for_clock:
+                clock_origin_pending.add(round_key_for_clock)
+            if event_type == "game-set-gameClock" and round_key_for_clock in clock_origin_pending:
+                current_clock = clock_by_game.get((session, game_id), {})
+                seconds = _number(current_clock.get("currentSeconds"))
+                direction = current_clock.get("ticksBackwards")
+                if seconds is not None and isinstance(direction, bool):
+                    clock_origin_by_round[round_key_for_clock] = (seconds, direction)
+                    clock_origin_pending.discard(round_key_for_clock)
+
+            if round_number is None:
+                continue
+            round_key = (session, game_id, round_number)
+            if (session, game_id) not in game_meta:
+                continue
+            round_record = rounds_by_key.setdefault(
+                round_key,
+                _new_round(series_id, session, game_id, round_number, game_meta, occurred_at),
+            )
+            current_clock = clock_by_game.get((session, game_id))
+            t_s = _elapsed_seconds(current_clock, clock_origin_by_round.get(round_key))
+
+            if event_type == "team-won-round":
+                winner_id = actor_id
+                if winner_id is None and actor.get("state", {}).get("id") is not None:
+                    winner_id = str(actor["state"]["id"])
+                round_record["winner"] = winner_id
+                round_record["win_condition"] = (actor.get("state") or {}).get("round", {}).get("winType")
+            elif event_type == "player-killed-player":
+                kills.append(
+                    _kill_row(event, occurred_at or "", series_id, session, game_id, round_number, t_s)
+                )
+            elif event_type == "player-completed-plantBomb":
+                game_state = _game_from_state(event, game_id)
+                plant_position, position_source = infer_plant_position(actor, game_state)
+                round_record["planted"] = True
+                round_record["plant_time_s"] = t_s
+                round_record["plant_position_source"] = position_source
+                if plant_position is not None:
+                    round_record["plant_x"], round_record["plant_y"] = plant_position
+                    round_record["_plant_position"] = plant_position
+                    plant_candidates.append(
+                        {"game_id": game_id, "session": session, "round_number": round_number,
+                         "map": round_record["_map"], "position": plant_position}
+                    )
+                if game_state:
+                    for team in game_state.get("teams") or []:
+                        if not isinstance(team, dict):
+                            continue
+                        for player in team.get("players") or []:
+                            if not isinstance(player, dict):
+                                continue
+                            player_position = _position(player.get("position"))
+                            snapshots.append(
+                                {
+                                    "game_id": game_id,
+                                    "series_id": series_id,
+                                    "session": session,
+                                    "round_number": round_number,
+                                    "player_id": str(player.get("id")) if player.get("id") is not None else None,
+                                    "team_id": str(team.get("id")) if team.get("id") is not None else None,
+                                    "side": team.get("side"),
+                                    "x": player_position[0] if player_position else None,
+                                    "y": player_position[1] if player_position else None,
+                                    "alive": player.get("alive") if isinstance(player.get("alive"), bool) else None,
+                                }
+                            )
+            elif event_type == "player-completed-defuseBomb":
+                round_record["defused"] = True
+            elif event_type == "game-ended-round":
+                round_record["ended"] = True
+
+            if event_type == "player-used-ability":
+                ability_event_context[event.get("id")] = {
+                    "game_id": game_id,
+                    "series_id": series_id,
+                    "session": session,
+                    "round_number": round_number,
+                    "t_s": t_s,
+                    "occurred_at": occurred_at,
+                }
+
+    positions_by_map = defaultdict(list)
+    for candidate in plant_candidates:
+        positions_by_map[candidate["map"]].append(candidate["position"])
+    site_clusters = fit_site_clusters(dict(positions_by_map))
+    for round_record in rounds_by_key.values():
+        position = round_record.pop("_plant_position", None)
+        if position is None:
+            continue
+        site, confidence = assign_plant_site(
+            position, site_clusters.get(round_record["_map"], [])
+        )
+        round_record["plant_site"] = site
+        round_record["plant_site_source"] = "inferred"
+        round_record["plant_site_confidence"] = confidence
+
+    game_session_by_id = {
+        str(row.get("game_id")): _integer(row.get("session")) or 1 for row in game_metadata_rows
+    }
+    supplement_path = root / (series_row.get("ability_supplement") or "")
+    casts = parse_casts(
+        supplement_path,
+        series_id=series_id,
+        event_context=ability_event_context,
+        game_session_by_id=game_session_by_id,
+    )
+
+    public_rounds = []
+    for row in sorted(rounds_by_key.values(), key=lambda item: (item["session"], item["game_id"], item["round_number"])):
+        row.pop("_map", None)
+        row.pop("_plant_position", None)
+        public_rounds.append(row)
+
+    return {
+        "series": _frame([_series_row(series_row, game_metadata_rows, series_id)], SERIES_SCHEMA),
+        "games": _frame(game_rows, GAMES_SCHEMA),
+        "rounds": _frame(public_rounds, ROUNDS_SCHEMA),
+        "kills": _frame(kills, KILLS_SCHEMA),
+        "casts": casts,
+        "plant_snapshots": _frame(snapshots, PLANT_SNAPSHOTS_SCHEMA),
+        "economy": _frame(list(economy_by_key.values()), ECONOMY_SCHEMA),
+    }

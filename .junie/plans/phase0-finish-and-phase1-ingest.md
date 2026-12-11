@@ -16,7 +16,7 @@ The builder is Junie throughout, on the same model from Phase 0 to Phase 6. The 
 - Phase 1: a sparse clone of the data repo next to `Counterplay/`, notes on the event format, a single-series parser, the full ingest, the data tests, and the Phase 1 checkpoint.
 
 **Out of scope**
-- Phase 2 and later (map transforms, models, API, frontend).
+- Full Phase 2 map transforms and all model/API/frontend work. Phase 1 will bootstrap provisional plant-site clusters; Phase 2 site-region calibration and validation are captured below.
 - Committing any GRID data or files derived from it.
 
 ### Functional Requirements
@@ -35,8 +35,10 @@ The builder is Junie throughout, on the same model from Phase 0 to Phase 6. The 
 - `test_known_match`: in series `2843069` on Corrode, Cloud9 won exactly 2 rounds.
 - `test_first_kills`: NRG got the first kill in 14 of 15 rounds (13–15 only if the definition difference is documented).
 - `test_snapshots`: every planted round has a 10-player snapshot (up to 1% may be missing; report the count).
+- Infer `plant_site` from the plant-event planter position; if unavailable, use the centroid of attackers within 1,500 units of the planter's snapshot position. If the planter is absent from the snapshot, use the centroid of alive attackers only when every alive attacker has a position and is within 2,000 units of that centroid; otherwise leave the site null. Phase 1 uses per-map DBSCAN clusters (`eps=1,500`, `min_samples=1`), deterministic centroid ordering, and nearest-cluster assignment. Set the site null when the nearest two clusters are within 10% distance; store `plant_site_source='inferred'`, the geometric distance-margin `plant_site_confidence`, candidate coordinates (`plant_x`, `plant_y`), and `plant_position_source`. Report null counts per map; target under 2% per map.
 - The full ingest takes under 30 minutes and processed data stays under 2 GB. Both are measured and reported.
 - Any target that is missed is reported honestly. Tests are never tuned and results are never hard-coded.
+- **Phase 2 follow-up:** build named site regions from Valorant API callouts plus plant-position clusters; test that at least 95% of plants land inside a site region.
 
 ### Non-Functional Requirements
 - Files are streamed with `zstandard`. Nothing is ever fully decompressed.
@@ -48,10 +50,11 @@ The builder is Junie throughout, on the same model from Phase 0 to Phase 6. The 
 ### Current Implementation
 - `backend/pyproject.toml`: package `counterplay` (setuptools, uv, Python 3.11+) with the runtime dependencies already installed: zstandard, polars, duckdb, pyarrow, and the rest. Pytest runs from `backend/tests`.
 - `backend/counterplay/config.py` provides `data_dir()` from `STL_DATA_DIR`. The subpackages `ingest/`, `models/`, `stats/` and `api/` are empty.
-- Tests: `test_gitignore.py` and `test_smoke.py`. All 4 pass.
+- The Phase 0 test suite previously passed (4 tests). The Phase 1 single-series parser is implemented; the focused reader, cast-join, and site-inference tests pass (9 tests), and the real-data Corrode checks pass. Full ingest and processed-data tests remain.
 - `scripts/check-no-data.sh` runs through `.githooks/pre-commit`, with `core.hooksPath` set to `.githooks`.
 - `frontend/` holds the Vite React TS scaffold and builds cleanly.
-- Everything is staged; the only commit so far is `8b74854 Initial commit`. The data repo is **not cloned yet**: `../stl-hackathon-2026-grid-starter` is missing.
+- The Phase 0 checkpoint is pushed; `phase-0` points to `57ba68b`, and `main` includes the later IntelliJ-root correction. The sibling data repo is sparse-checked out with `val`, `val-ability-supplements`, and `meta`; `docs/data-format.md` records the inspected schema and approved inferred plant-site method.
+- This session's plan and format-note edits are uncommitted. The pre-existing `.idea/vcs.xml` deletion remains untouched.
 
 ### Data contract (from the starter repo's AGENTS.md)
 - `val/events_{seriesId}_grid.jsonl.zst`: one envelope per line with keys `id, correlationId, occurredAt, seriesId, sequenceNumber, events[]`. Event keys are `id, type, actor, action, target, seriesState, seriesStateDelta, includesFullState`, with `type == actor.type-action-target.type`.
@@ -64,12 +67,13 @@ The builder is Junie throughout, on the same model from Phase 0 to Phase 6. The 
 - **Sparse checkout adds `meta`.** The command in AGENTS.md checks out only `val` and `val-ability-supplements`, but the `meta/*.csv` files are needed for teams, players and game results. Run `git sparse-checkout set val val-ability-supplements meta`.
 - **Read the schema before writing parsers.** Read the first few envelopes and the last one of series `2843069`, and record the real event types in `docs/data-format.md`. If the round-winner, first-kill or plant semantics are ambiguous, stop and ask the owner (AGENTS.md §6).
 - **Event-driven extraction plus light state tracking.** Rows come from the event stream: round start/end, kills, plants, defuses. Full or merged state is used only for scores, economy and positions. This keeps memory low.
+- **Plant-site labels are inferred.** Use the owner-approved planter-position / snapshot-centroid fallback, provisional per-map DBSCAN clusters, a 10% ambiguity cutoff, and store candidate coordinates, position source, inferred site source, and geometric distance-margin confidence. Report per-map null counts; Phase 2 calibrates named regions from API callouts and plant-position clusters.
 - **One process per series.** Use `ProcessPoolExecutor` over the series list. Each worker returns Polars frames, and the parent writes one Parquet file per table. This should meet the 30-minute target.
 - **Only valid sessions count.** Games are flagged with `session_valid`. The integrity tests cover valid games; invalid ones are kept but excluded, and their count is reported.
 
 ### Proposed Changes
 - `ingest/reader.py`: `iter_envelopes(path)` streams lines with `zstandard`, yields parsed envelopes, and tracks the session index.
-- `ingest/parse.py`: `parse_series(series_id) -> dict[str, pl.DataFrame]` builds `games`, `rounds`, `kills`, `plant_snapshots` and `economy`.
+- `ingest/parse.py`: `parse_series(series_id) -> dict[str, pl.DataFrame]` builds `games`, `rounds` (including candidate coordinates and inferred plant-site fields), `kills`, `plant_snapshots` and `economy`.
 - `ingest/casts.py`: parses the supplement file and joins it to kills/rounds on `grid_event_id`, plus the round time.
 - `ingest/run.py`: CLI `uv run python -m counterplay.ingest.run [--series ID] [--workers N]`. It reads `val/series.csv`, runs the worker pool, writes `data/processed/*.parquet`, and prints the elapsed time and total size.
 - Tests share a session fixture in `tests/conftest.py` that loads the Parquet tables (Polars or DuckDB). If processed data is missing, the fixture **fails** with "run ingest first" rather than skipping silently.
@@ -79,7 +83,7 @@ The builder is Junie throughout, on the same model from Phase 0 to Phase 6. The 
 |---|---|
 | series | series_id, date, tournament, team ids/names |
 | games | game_id, series_id, session, valid, map, team_a, team_b, score_a, score_b, winner |
-| rounds | game_id, round_number, attacking_team, winner, win_condition, plant_site, plant_time_s, defused |
+| rounds | game_id, round_number, attacking_team, winner, win_condition, plant_x, plant_y, plant_position_source, plant_site, plant_site_source, plant_site_confidence, plant_time_s, defused |
 | kills | game_id, round_number, t_s, killer_id, victim_id, killer_xy, victim_xy, weapon |
 | casts | game_id, round_number, t_s, player_id, ability, x, y, aim |
 | plant_snapshots | game_id, round_number, player_id, team_id, x, y, alive |
@@ -95,6 +99,7 @@ docs/data-format.md                                      (new)
 
 ### Risks
 - **Event semantics differ from what we expect** (for example, what counts as a round winner or first kill). Mitigation: document the semantics in `docs/data-format.md` and ask the owner.
+- **GRID has no authoritative plant-site label or objective coordinate.** Phase 1 site labels are inferred from the approved position/centroid fallback and provisional per-map clusters; ambiguous nearest-cluster matches remain null and are reported per map.
 - **Two-session files may duplicate rounds.** Mitigation: key everything by session and keep only the valid or final session.
 - **Positions only exist at events.** Never interpolate or invent them.
 - **Memory blow-up on 1 GB matches.** Mitigation: stream, and avoid storing full states.
@@ -103,7 +108,7 @@ docs/data-format.md                                      (new)
 
 ### Validation Approach
 - Phase 0: `cd backend && uv run pytest`, `cd frontend && npm run build`, `sh scripts/check-no-data.sh`, and `git diff --cached --check` must all be clean before the commit.
-- Phase 1: first ingest series `2843069` alone and sanity-check the Corrode game. Then run the full ingest and the whole pytest suite against `data/processed/`.
+- Phase 1: first ingest series `2843069` alone and sanity-check the Corrode game. Then run the full ingest and the whole pytest suite against `data/processed/`; report plant-site null counts per map and target under 2% for each map.
 
 ### Key Scenarios
 - `test_series_count`: 857 rows.
@@ -111,6 +116,8 @@ docs/data-format.md                                      (new)
 - `test_known_match`: Cloud9 won 2 rounds on Corrode.
 - `test_first_kills`: NRG got 14 of 15 first kills.
 - `test_snapshots`: no more than 1% of plants are missing a 10-player snapshot.
+- Plant-site inference output reports null counts by map and targets under 2% null per map.
+- Phase 2 validation target: at least 95% of plant positions are inside their named site region.
 - Measure the ingest time (under 30 minutes) and the `du` of `data/processed/` (under 2 GB), and print both in the report.
 
 ### Edge Cases
@@ -137,17 +144,17 @@ Phase 0 is on GitHub as `phase-0`, the reviewer prompt has been printed, and wor
 - Print: "Review commit `<hash>` (tag `phase-0`) against AGENTS.md. Run `pytest` and the phase-0 tests. List bugs, hard-coded or faked results, data files committed, and any target numbers missed. Do not edit code; report only."
 - **Stop.** Do not start Phase 1 until the owner says "go". Apply any review findings first as `phase-0: review fixes`.
 
-###   Step 3: Get the data and document the event format
-The GRID data is available locally and `docs/data-format.md` describes the real event types used for rounds, kills, plants and economy.
+### ✓ Step 3: Get the data and document the event format
+The GRID data is available locally and `docs/data-format.md` describes the real event types used for rounds, kills, plants and economy, including the owner-approved inferred plant-site method.
 - From the folder that contains `Counterplay/`: sparse-clone `stl-hackathon-2026-grid-starter` with `git sparse-checkout set val val-ability-supplements meta`.
 - Read the starter repo's README event-format section.
 - Inspect the first few envelopes and the last one of `val/events_2843069_grid.jsonl.zst`, plus its supplement file.
 - Record the event types, the round-winner and first-kill definitions, how session and validity are handled, and where positions and economy appear.
 - If the semantics are unclear, ask the owner before parsing.
 
-###   Step 4: Build the single-series parser
+### * Step 4: Build the single-series parser
 Running `python -m counterplay.ingest.run --series 2843069` produces correct tables for that series.
-- Add `ingest/reader.py` (streaming plus session tracking), `ingest/parse.py` (games, rounds, kills, plant_snapshots, economy) and `ingest/casts.py` (supplement join on `grid_event_id`).
+- Add `ingest/reader.py` (streaming plus session tracking), `ingest/parse.py` (games, rounds, kills, inferred plant sites, plant_snapshots, economy) and `ingest/casts.py` (supplement join on `grid_event_id`).
 - Spot-check the Corrode game: Cloud9 won 2 rounds and NRG got 14 of 15 first kills.
 - Run the no-data check, then commit `phase-1: single-series parser`.
 
@@ -158,9 +165,10 @@ Running `python -m counterplay.ingest.run --series 2843069` produces correct tab
 - Run the no-data check, then commit `phase-1: full ingest`.
 
 ###   Step 6: Add the Phase 1 data tests and close the phase
-All five Phase 1 tests pass (or any miss is documented), the phase is pushed and tagged `phase-1`, and the reviewer prompt has been printed.
+All five required Phase 1 tests pass (or any miss is documented), per-map plant-site null counts are reported against the under-2% target, the phase is pushed and tagged `phase-1`, and the reviewer prompt has been printed.
 - Add `tests/conftest.py`, which fails if processed data is missing.
 - Add `test_series_count`, `test_round_integrity`, `test_known_match`, `test_first_kills` and `test_snapshots`. `test_snapshots` reports the missing count.
+- Add a computed plant-site inference check/report for per-map null counts; do not hard-code expected labels or percentages.
 - Run the whole `uv run pytest`. Commit `phase-1: ingest tests`.
 - Update `docs/build-log.md` with timings, sizes and any misses with explanations.
 - Push `main`, tag and push `phase-1`, print the reviewer prompt, and stop for "go".
