@@ -13,17 +13,39 @@ TABLE_NAMES = (
     "plant_snapshots",
     "economy",
 )
+PROCESSED_DATA_DIR = Path(__file__).resolve().parents[2] / "data" / "processed"
+
+
+def pytest_collection_modifyitems(items):
+    missing = [
+        name
+        for name in TABLE_NAMES
+        if not (PROCESSED_DATA_DIR / f"{name}.parquet").is_file()
+    ]
+    if not missing:
+        return
+
+    skip = pytest.mark.skip(
+        reason=f"run ingest first; missing processed tables: {', '.join(missing)}"
+    )
+    for item in items:
+        if item.get_closest_marker("requires_data"):
+            item.add_marker(skip)
 
 
 @pytest.fixture(scope="session")
 def processed_tables():
-    processed_dir = Path(__file__).resolve().parents[2] / "data" / "processed"
-    missing = [name for name in TABLE_NAMES if not (processed_dir / f"{name}.parquet").is_file()]
+    missing = [
+        name
+        for name in TABLE_NAMES
+        if not (PROCESSED_DATA_DIR / f"{name}.parquet").is_file()
+    ]
     if missing:
         pytest.fail(
             f"run ingest first; missing processed tables: {', '.join(missing)}",
             pytrace=False,
         )
     return {
-        name: pl.read_parquet(processed_dir / f"{name}.parquet") for name in TABLE_NAMES
+        name: pl.read_parquet(PROCESSED_DATA_DIR / f"{name}.parquet")
+        for name in TABLE_NAMES
     }

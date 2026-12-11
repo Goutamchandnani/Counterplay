@@ -1,7 +1,12 @@
 import hashlib
 from collections import Counter, defaultdict
 
+import pytest
+
 from counterplay.maps import inside_named_site_region
+
+
+pytestmark = pytest.mark.requires_data
 
 
 def _game_lookup(games):

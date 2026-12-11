@@ -154,3 +154,84 @@ First complete and present a read-only diagnosis; only then edit code. Preserve 
 - Consider simple region widening only for Icebox A/B and Bind B, only if positions identify those clusters outside regions, and only if every held-out containment result still passes. Do not tune geometry for missing-position nulls.
 - Run a fresh full ingest and complete backend suite; report all source counts, unresolved positions, centroid rejections, containment, and both null rates per map. Report smaller maps without gating them.
 - Regenerate `docs/debug/bind.png` and `docs/debug/icebox.png` and present both overlays with the metrics and tests. Keep all GRID-derived PNGs untracked. **Stop for owner approval before documentation finalization/commit/push/tag; if approved, finish docs, checks, explicit staging, commit `phase-2: map service, site regions, position fallbacks`, push, tag `phase-2`, and print the reviewer prompt.**
+
+### ✓ Step 5: Publish the existing Phase 2 tag
+Publish the existing local `phase-2` tag without moving it, retrying timeouts no more than three times, and confirm the remote tag points to the same commit.
+- Run `git push origin phase-2`; retry only if it times out, up to three total attempts.
+- Confirm with `git ls-remote --tags origin` that `phase-2` is present and points to the existing commit. Stop if publication fails.
+
+### ✓ Step 6: Commit reproducible site-region fitting
+Add a deterministic `scripts/fit_site_regions.py` and a test proving regenerated JSON matches the committed regions within rounding.
+- Refit from current processed data with a documented, deterministic plant-position clustering method, `max(1200, 1.12 × training p95)` radii, and held-out split `SHA-256(series_id)[:8] mod 5`; fix sorting and one-decimal rounding so repeated runs are byte-identical.
+- Preserve Bind/Icebox API callout anchors, Bind B radius 1,250, Icebox A radius 2,070, and Icebox B's existing radius without widening; do not include raw plant points in committed artifacts.
+- Regenerate candidate geometry, run a fresh full ingest and tests, then present per-map all/held-out containment before committing. If any map with ≥100 plants is below 95% held-out containment, stop and report without adjusting radii to rescue it.
+- After owner approval, stage only the fitter, focused test, and regenerated region JSON, then commit this geometry change separately.
+
+### ✓ Step 7: Record explicit site-region membership
+Persist whether each positioned plant is inside a named circle and distinguish nearest-site labels assigned outside all circles.
+- Add `plant_site_in_region` and use `plant_site_source=nearest_outside_region` for positioned outside-circle assignments, keeping site labels unchanged.
+- Add focused tests and commit this change separately.
+
+### ✓ Step 8: Clarify geometry metrics and documentation
+Rename the tie-or-missing site-null metric and document that held-out containment is the meaningful geometry gate.
+- Rename `geometry_null_rate` to `tie_or_missing_null_rate` in tests and docs; state in `docs/data-format.md` that held-out containment is the real geometry gate.
+- Add focused validation and commit separately.
+
+### ✓ Step 9: Record review findings and Ascent's fragile margin
+Document the Phase 2 review and accepted fixes in `docs/build-log.md`.
+- Record Ascent's former held-out containment as 95.25% on 379 plants, the Phase 2.1 refit and each old/new center, and caution Phase 3 not to treat the prior margin as comfortably clear.
+- Record that the review found no other issues requiring Phase 2 rework; commit the log update separately.
+
+### ✓ Step 10: Make the containment report unambiguous
+Replace the implicit conditional/string concatenation in `backend/tests/test_ingest_data.py` with explicit formatting.
+- Run the focused test and commit this test-output-only cleanup separately.
+
+### ✓ Step 11: Ignore macOS metadata
+Add `.DS_Store` to `.gitignore` and verify existing files are not staged accidentally.
+- Commit only `.gitignore` separately.
+
+### ✓ Step 12: Align tracked IDE module configuration
+Commit the existing `.idea` module rename and `modules.xml` update so tracked configuration matches the IDE.
+- Stage only the intended module files, inspect the staged diff, and commit separately.
+
+### ✓ Step 13: Run final checks and publish Phase 2.1
+Run the full backend suite and repository data/whitespace safeguards, then push the branch and publish a new follow-up tag without moving prior tags.
+- Verify full tests, `scripts/check-no-data.sh`, the tracked prohibited-data scan, and staged whitespace checks.
+- Push the branch, create and push `phase-2.1`, and confirm it with `git ls-remote --tags origin`; stop on push failure.
+- Stop after publication and wait for owner approval before Phase 3.
+
+### Owner-approved Phase 3 extension
+Phase 2.1 is complete. The owner has authorized Phase 3; this extension supersedes the earlier Phase 3 out-of-scope note. Follow `AGENTS.md` §5 Phase 3, preserve the existing Phase 2 tags, and do not begin implementation until the owner approves this short plan.
+
+### ✓ Step 14: Audit Phase 3 data and feature contract
+Before model implementation, verify the local processed tables contain the inputs needed for pre-round and in-round examples; document target/feature definitions, missingness, state reconstruction, and strict as-of-time boundaries. Raise any ambiguity rather than inventing fields or labels.
+- First, register a `requires_data` pytest marker and apply it to all tests that require `data/processed/`; when required Parquet tables are missing, skip them with the reason `run ingest first`.
+- Confirm game grouping and label coverage, round-side/economy/score fields, kill timestamps and alive-player reconstruction, plant/timing availability, and the source of each feature.
+- Define the training/evaluation unit and baseline, prevent winner/future-event fields from entering features, and choose a deterministic OOF artifact location under ignored processed output.
+- Record the verified contract and any limitations before proceeding to model work.
+
+### * Step 15: Implement and validate the pre-round model
+Implement the Phase 3 pre-round win-chance model from side, economy, and score state, with reproducible training and game-grouped out-of-fold predictions.
+- Add focused tests for feature construction, missing values, target orientation, and game-level fold isolation.
+- Use only out-of-fold pre-round predictions when computing expected rounds in the breakdown; never substitute in-sample predictions.
+- Commit this model checkpoint separately; keep fitted artifacts and prediction data out of Git.
+
+###   Step 16: Implement and validate the in-round model
+Implement the in-round model from players alive per side, time, planted state, and time since plant, using only evidence available at each prediction time.
+- Extend ingest to preserve the round-start active roster, timestamped kill and revival transitions (including `player-selfrevived-player`), and the terminal `team-won-round` time; reconstruct states on the documented five-second grid strictly before the outcome, using only events at or before each grid time.
+- Use five-fold `GroupKFold` by game; save OOF predictions and evaluate accuracy ≥0.75, log-loss ≤0.46 and better than the base-rate log-loss.
+- Use a model with monotonic constraints on attacker/defender players alive so the attacker-alive monotonicity requirement holds by construction; test the constraints and no game leakage, and test 10-bin calibration (mean absolute predicted/observed gap ≤0.07). Do not tune thresholds or hard-code results to satisfy tests.
+- Commit this model checkpoint separately and document any unmet metric honestly.
+
+###   Step 17: Implement Series Breakdown statistics
+Build breakdown outputs for actual and expected rounds per map, costliest rounds, first-kill rates, and league percentiles computed over every team-series.
+- Add tests for the full team-series percentile population, percentile bounds, perspective changes, and costliest-round ordering.
+- Validate series `2843069` from Cloud9's perspective: Corrode expected wins 4.5–8.5 with actual 2; total actual 25 and expected 27–34. Explain any miss without changing tests to force a pass.
+- Commit the breakdown checkpoint separately and document the feature, model, and metric definitions.
+
+###   Step 18: Self-review, verify, and publish Phase 3
+Before tagging, reread `AGENTS.md` §5 Phase 3 and critically self-review leakage, hard-coded/tuned values, silent fallbacks, untested paths, and assumptions against the verified data. Record findings, fixes, uncertainties, every target result, and builder/reviewer model information in `docs/build-log.md`.
+- Run the full backend test suite and verify all Phase 3 targets; report any misses and their evidence honestly.
+- Run the repository's no-data and tracked-data scans plus whitespace checks; stage only intended files, commit the review/report, and push the branch.
+- Create and push `phase-3` without moving prior tags; confirm the remote tag points to the intended commit. Stop on any push failure.
+- Print a ready-to-paste independent reviewer prompt for Claude Opus 5.5 and stop before Phase 4.

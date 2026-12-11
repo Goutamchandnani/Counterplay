@@ -29,3 +29,4 @@ where = ["."]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+markers = ["requires_data: test requires processed GRID data from ingest"]

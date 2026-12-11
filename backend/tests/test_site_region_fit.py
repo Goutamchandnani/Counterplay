@@ -1,6 +1,10 @@
 import importlib.util
 from pathlib import Path
 
+import pytest
+
+
+pytestmark = pytest.mark.requires_data
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 SITE_REGIONS_DIR = PROJECT_ROOT / "data" / "maps" / "site-regions"
