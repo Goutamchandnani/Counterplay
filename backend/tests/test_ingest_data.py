@@ -273,13 +273,16 @@ def test_plant_site_region_containment(processed_tables):
         heldout_rate = (
             heldout_contained / heldout_positioned if heldout_positioned else None
         )
-        print(
-            f"{map_name}: site containment {contained}/{positioned} ({rate:.2%}); "
-            f"held-out {heldout_contained}/{heldout_positioned} "
-            f"({heldout_rate:.2%})" if heldout_rate is not None else
-            f"{map_name}: site containment {contained}/{positioned} ({rate:.2%}); "
-            "held-out series have no positioned plants"
-        )
+        if heldout_rate is None:
+            print(
+                f"{map_name}: site containment {contained}/{positioned} ({rate:.2%}); "
+                "held-out series have no positioned plants"
+            )
+        else:
+            print(
+                f"{map_name}: site containment {contained}/{positioned} ({rate:.2%}); "
+                f"held-out {heldout_contained}/{heldout_positioned} ({heldout_rate:.2%})"
+            )
         if stats["plants"] < 100:
             print(f"{map_name}: fewer than 100 plants; reported but not gated")
             continue
