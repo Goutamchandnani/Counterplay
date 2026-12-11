@@ -50,7 +50,7 @@ The builder is Junie throughout, on the same model from Phase 0 to Phase 6. The 
 ### Current Implementation
 - `backend/pyproject.toml`: package `counterplay` (setuptools, uv, Python 3.11+) with the runtime dependencies already installed: zstandard, polars, duckdb, pyarrow, and the rest. Pytest runs from `backend/tests`.
 - `backend/counterplay/config.py` provides `data_dir()` from `STL_DATA_DIR`. The Phase 1 `ingest/` reader, parser, supplement join, and CLI are implemented; `models/`, `stats/` and `api/` remain empty.
-- The Phase 0 suite previously passed (4 tests); the current backend suite passes 15 tests. The full ingest has completed; Step 6 still needs the required processed-data tests and phase-end review/push.
+- The Phase 0 suite previously passed (4 tests); the current backend suite passes 21 tests, including all required processed-data checks and the per-map site-null report. Step 6 remains active for its checkpoint commit, push/tag, and external review prompt.
 - Full ingest processed 857 series, 2,081 games, 42,569 rounds, 297,648 kills, 1,516,719 casts, 290,310 plant-snapshot rows, and 85,138 economy rows in 272.07 seconds. The CLI reports 143.60 MiB; `du -sh data/processed` reports 153M. Preliminary checks: zero valid-game round-integrity errors; all 29,031 planted rounds have 10 snapshot rows; site nulls range from 0% to 0.55% by map.
 - `scripts/check-no-data.sh` runs through `.githooks/pre-commit`, with `core.hooksPath` set to `.githooks`.
 - `frontend/` holds the Vite React TS scaffold and builds cleanly.
@@ -161,13 +161,13 @@ Running `python -m counterplay.ingest.run --series 2843069` produces correct tab
 - Spot-check the Corrode game: Cloud9 won 2 rounds and NRG got 14 of 15 first kills.
 - Run the no-data check, then commit `phase-1: single-series parser`.
 
-### * Step 5: Run the full ingest of all 857 series
+### ✓ Step 5: Run the full ingest of all 857 series
 `data/processed/*.parquet` holds all seven tables, with the time and size measured.
 - Add parallel workers and Parquet writing to `ingest/run.py`; read the series list from `val/series.csv`; flag `session_valid` from `meta/games.csv`.
 - Run the full ingest and record the elapsed time (target under 30 minutes) and `du` (target under 2 GB).
 - Run the no-data check, then commit `phase-1: full ingest`.
 
-###   Step 6: Add the Phase 1 data tests and close the phase
+### * Step 6: Add the Phase 1 data tests and close the phase
 All five required Phase 1 tests pass (or any miss is documented), per-map plant-site null counts are reported against the under-2% target, the phase is pushed and tagged `phase-1`, and the reviewer prompt has been printed.
 - Add `tests/conftest.py`, which fails if processed data is missing.
 - Add `test_series_count`, `test_round_integrity`, `test_known_match`, `test_first_kills` and `test_snapshots`. `test_snapshots` reports missing or non-10-active-player counts.
