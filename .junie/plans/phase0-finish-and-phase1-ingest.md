@@ -216,14 +216,14 @@ Implement the Phase 3 pre-round win-chance model from side, economy, and score s
 - Use only out-of-fold pre-round predictions when computing expected rounds in the breakdown; never substitute in-sample predictions.
 - Commit this model checkpoint separately; keep fitted artifacts and prediction data out of Git.
 
-### * Step 16: Implement and validate the in-round model
+### ✓ Step 16: Implement and validate the in-round model
 Implement the in-round model from players alive per side, time, planted state, and time since plant, using only evidence available at each prediction time.
 - Extend ingest to preserve the round-start active roster, timestamped kill and revival transitions (including `player-selfrevived-player`), and the terminal `team-won-round` time; use the pre-round model at round start, then sample observed kill/revival/plant state changes strictly before the outcome, using only events at or before each sample time.
 - Use five-fold `GroupKFold` by game; save OOF predictions and evaluate accuracy ≥0.75, log-loss ≤0.46 and better than the base-rate log-loss.
 - Use a model with monotonic constraints on attacker/defender players alive so the attacker-alive monotonicity requirement holds by construction; test the constraints and no game leakage, and test 10-bin calibration (mean absolute predicted/observed gap ≤0.07). Do not tune thresholds or hard-code results to satisfy tests.
 - Commit this model checkpoint separately and document any unmet metric honestly.
 
-###   Step 17: Implement Series Breakdown statistics
+### * Step 17: Implement Series Breakdown statistics
 Build breakdown outputs for actual and expected rounds per map, costliest rounds, first-kill rates, and league percentiles computed over every team-series.
 - Add tests for the full team-series percentile population, percentile bounds, perspective changes, and costliest-round ordering.
 - Validate series `2843069` from Cloud9's perspective: Corrode expected wins 4.5–8.5 with actual 2; total actual 25 and expected 27–34. Explain any miss without changing tests to force a pass.
