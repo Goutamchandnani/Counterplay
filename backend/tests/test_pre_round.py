@@ -1,6 +1,9 @@
+import numpy as np
 import polars as pl
 import pytest
+from sklearn.metrics import accuracy_score, log_loss
 
+from counterplay.models.in_round import _mean_calibration_gap
 from counterplay.models.pre_round import (
     FEATURE_COLUMNS,
     build_pre_round_examples,
@@ -172,6 +175,34 @@ def test_pre_round_oof_covers_every_valid_team_round(processed_tables):
     assert predictions.height == examples.height
     assert predictions["oof_probability"].is_between(0.0, 1.0).all()
     assert predictions.group_by("game_id").agg(pl.col("fold").n_unique())["fold"].max() == 1
+
+
+@pytest.mark.requires_data
+def test_pre_round_oof_quality_beats_base_rate(processed_tables):
+    examples = build_pre_round_examples(
+        processed_tables["games"],
+        processed_tables["rounds"],
+        processed_tables["economy"],
+    )
+    predictions = predict_pre_round_oof(examples)
+    actual = predictions["actual_win"].to_numpy()
+    probability = predictions["oof_probability"].to_numpy()
+    baseline = predictions["base_rate_probability"].to_numpy()
+    accuracy = float(accuracy_score(actual, probability >= 0.5))
+    loss = float(log_loss(actual, probability, labels=[0, 1]))
+    base_rate_loss = float(log_loss(actual, baseline, labels=[0, 1]))
+    calibration_gap = _mean_calibration_gap(actual, probability)
+
+    print(
+        "pre-round OOF metrics: "
+        f"observations={predictions.height}, "
+        f"accuracy={accuracy:.6f}, log_loss={loss:.6f}, "
+        f"base_rate_log_loss={base_rate_loss:.6f}, "
+        f"10_bin_calibration_gap={calibration_gap:.6f}"
+    )
+    assert predictions.group_by("game_id").agg(pl.col("fold").n_unique())["fold"].max() == 1
+    assert np.isfinite(calibration_gap)
+    assert loss < base_rate_loss
 
 
 def test_feature_columns_exclude_outcome_fields():
