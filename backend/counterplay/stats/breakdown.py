@@ -208,7 +208,6 @@ def build_series_breakdown(
         totals["actual_rounds"] += actual_win
         totals["expected"] += team_probability
 
-        timeline = [(0.0, team_probability)]
         state_predictions = in_predictions_by_round.get(round_key, [])
         if any(
             state["time_s"] is None or not math.isfinite(float(state["time_s"]))
@@ -216,6 +215,9 @@ def build_series_breakdown(
         ):
             raise ValueError(f"invalid in-round OOF time for round {round_key}")
         state_predictions = sorted(state_predictions, key=lambda row: row["time_s"])
+        if state_predictions and float(state_predictions[0]["time_s"]) != 0.0:
+            raise ValueError(f"in-round OOF timeline does not start at t=0: {round_key}")
+        timeline = []
         attacking = round_row["attacking_team"] == team_id
         end_time = round_row["round_end_s"]
         previous_time = -math.inf
@@ -238,7 +240,7 @@ def build_series_breakdown(
             previous_time = time_s
 
         largest_drop = 0.0
-        drop_from = float(prediction["oof_probability"])
+        drop_from = timeline[0][1] if timeline else None
         drop_to = drop_from
         drop_time = None
         for (previous_time, previous_probability), (time_s, probability) in zip(

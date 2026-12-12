@@ -126,8 +126,10 @@ def _synthetic_breakdown_inputs():
                 "fold": 0,
             }
             for round_number, time_s, probability in (
-                (1, 5.0, 0.7),
+                (1, 0.0, 0.8),
+                (1, 5.0, 0.78),
                 (1, 10.0, 0.9),
+                (2, 0.0, 0.5),
                 (2, 5.0, 0.4),
                 (2, 10.0, 0.2),
             )
@@ -148,11 +150,28 @@ def test_breakdown_uses_oof_probabilities_and_changes_team_perspective():
         {"map": "Corrode", "round_count": 2, "actual_rounds": 1, "expected_rounds": 1.1}
     ]
     assert alpha["costliest_rounds"][0]["round_number"] == 1
-    assert alpha["costliest_rounds"][0]["swing_against"] == pytest.approx(0.1)
+    assert alpha["costliest_rounds"][0]["swing_against"] == pytest.approx(0.02)
     assert beta["actual_rounds"] == 1
     assert beta["expected_rounds"] == pytest.approx(0.9)
     assert beta["costliest_rounds"][0]["round_number"] == 2
-    assert beta["costliest_rounds"][0]["swing_against"] == pytest.approx(0.3)
+    assert beta["costliest_rounds"][0]["swing_against"] == pytest.approx(0.2)
+
+
+def test_costliest_swings_start_from_in_round_t0_not_pre_round():
+    games, rounds, kills, pre_round, in_round = _synthetic_breakdown_inputs()
+    pre_round = pre_round.with_columns(
+        pl.when((pl.col("round_number") == 2) & (pl.col("team_id") == "B"))
+        .then(0.99)
+        .otherwise(pl.col("oof_probability"))
+        .alias("oof_probability")
+    )
+
+    beta = build_series_breakdown("s1", "B", games, rounds, kills, pre_round, in_round)
+
+    assert beta["costliest_rounds"][0]["round_number"] == 2
+    assert beta["costliest_rounds"][0]["swing_against"] == pytest.approx(0.2)
+    assert beta["costliest_rounds"][0]["swing_from_probability"] == pytest.approx(0.4)
+    assert beta["costliest_rounds"][0]["swing_to_probability"] == pytest.approx(0.2)
 
 
 def test_league_first_kill_population_includes_both_teams_from_every_series():

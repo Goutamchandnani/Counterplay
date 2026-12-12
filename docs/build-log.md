@@ -143,6 +143,15 @@
   | D — both changes | Transitions | 280,488 | 0.791242 | 0.430881 | 0.003223 |
 
   Transition-row base-rate log-loss was 0.693120 (A), 0.692151 (B), 0.693050 (C), and 0.692114 (D). All transition-only gates passed; all-row C/D log-loss is reported but is not gated.
+### Phase 3.1 costliest-round timeline correction
+- **Before:** The Phase 3 timeline mixed the pre-round OOF probability with in-round OOF states. Cloud9's three largest reported swings were Lotus R2 (0.569), Lotus R5 (0.555), and Corrode R11 (0.549); these could include a model-to-model jump at the first state.
+- **After:** Each timeline now starts at the in-round OOF `t=0` 5v5 unplanted state and computes all swings only between in-round OOF probabilities. The current top three are:
+  | Rank | Before (mixed timeline) | Swing | After (in-round only) | Swing |
+  |---:|---|---:|---|---:|
+  | 1 | Lotus R2 | 0.569 | Lotus R5 | 0.575 |
+  | 2 | Lotus R5 | 0.555 | Corrode R11 | 0.573 |
+  | 3 | Corrode R11 | 0.549 | Corrode R10 | 0.448 |
+- **Validation:** `test_costliest_swings_start_from_in_round_t0_not_pre_round` makes the pre-round estimate intentionally diverge from `t=0` and verifies that the reported swing follows only the in-round path. The baseline uses the previously reported Phase 3 values; the updated ranking is recomputed from cleaned-plant data and current five-fold OOF predictions.
 - **Cleaned-plant refit and diagnosis:** The fitter uses valid-session, finite-position rows with `planted_before_outcome=true`; valid sessions contain 26,603 such plants, 1,610 plants after outcome, and 2 at the outcome timestamp. The local/ignored overlay `docs/debug/ascent-misses.png` shows 19 held-out and 48 training positions outside the Ascent circles. A-site misses are 30–57 game units beyond the circles, consistent with a non-circular site edge; B-site misses are 100–285 units out near entrances. Plant coordinates are planter positions, not exact spike positions, so they cannot establish the bomb's precise location. Cleaned refit centers changed from pre-cleaning A `[5680.2, -7045.6]` and B `[-3616.4, -7263.1]` to final A `[5675.5, -7051.0]` and B `[-3632.6, -7246.6]`.
 - **Rejected training-only multiplier experiment:** A global `1.062362` multiplier was tried using training data only, but it made the circles smaller than the original 1.12 method. It raised Ascent training containment to 1,758/1,812 (97.02%) while lowering held-out containment to 336/356 (94.38%). The experiment was rejected and `RADIUS_SCALE` restored to `1.12`; no per-map hand tuning was done. Its training-only report (not the final geometry) was:
 
