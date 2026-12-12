@@ -35,6 +35,7 @@ def _round_state_inputs():
                 "attacking_team": "team-a",
                 "winner": "team-a",
                 "planted": True,
+                "planted_before_outcome": True,
                 "plant_time_s": 7.0,
                 "round_end_s": 13.0,
                 "round_end_sequence_number": 8,
@@ -96,14 +97,32 @@ def test_in_round_states_use_asof_events_and_exclude_outcome_time():
         games, rounds, start_players, player_events
     )
 
-    assert examples["time_s"].to_list() == [5.0, 7.0, 10.0]
-    assert examples["attackers_alive"].to_list() == [4, 4, 5]
-    assert examples["defenders_alive"].to_list() == [5, 5, 5]
-    assert examples["planted"].to_list() == [0, 1, 1]
-    assert examples["time_since_plant_s"].to_list() == [0.0, 0.0, 3.0]
-    assert examples["target_attacker_win"].to_list() == [1, 1, 1]
+    assert examples["time_s"].to_list() == [0.0, 5.0, 7.0, 10.0]
+    assert examples["attackers_alive"].to_list() == [5, 4, 4, 5]
+    assert examples["defenders_alive"].to_list() == [5, 5, 5, 5]
+    assert examples["planted"].to_list() == [0, 0, 1, 1]
+    assert examples["time_since_plant_s"].to_list() == [0.0, 0.0, 0.0, 3.0]
+    assert examples["target_attacker_win"].to_list() == [1, 1, 1, 1]
     assert diagnostics["included_rounds"] == 1
-    assert diagnostics["examples"] == 3
+    assert diagnostics["examples"] == 4
+
+
+def test_post_round_plant_stays_unplanted_without_dropping_round():
+    games, rounds, start_players, player_events = _round_state_inputs()
+    rounds = rounds.with_columns(
+        pl.lit(False).alias("planted_before_outcome"),
+        pl.lit(14.0).alias("plant_time_s"),
+    )
+
+    examples, diagnostics = build_in_round_examples(
+        games, rounds, start_players, player_events
+    )
+
+    assert examples["time_s"].to_list() == [0.0, 5.0, 10.0]
+    assert examples["attackers_alive"].to_list() == [5, 4, 5]
+    assert examples["planted"].to_list() == [0, 0, 0]
+    assert examples["time_since_plant_s"].to_list() == [0.0, 0.0, 0.0]
+    assert diagnostics["included_rounds"] == 1
 
 
 def test_in_round_builder_rejects_unconfirmed_revival():
@@ -172,9 +191,9 @@ def test_in_round_builder_excludes_equal_terminal_time_events_without_dropping_r
         games, rounds, start_players, player_events
     )
 
-    assert examples["time_s"].to_list() == [5.0, 7.0]
-    assert examples["attackers_alive"].to_list() == [4, 4]
-    assert examples["planted"].to_list() == [0, 1]
+    assert examples["time_s"].to_list() == [0.0, 5.0, 7.0]
+    assert examples["attackers_alive"].to_list() == [5, 4, 4]
+    assert examples["planted"].to_list() == [0, 0, 1]
     assert diagnostics["included_rounds"] == 1
 
 
@@ -296,20 +315,44 @@ def test_in_round_oof_meets_quality_and_calibration_targets(processed_tables):
     actual = predictions["actual_attacker_win"].to_numpy()
     probability = predictions["oof_probability"].to_numpy()
     baseline = predictions["base_rate_probability"].to_numpy()
+    transition_mask = predictions["time_s"].to_numpy() > 0
     accuracy = float(np.mean((probability >= 0.5) == actual))
     loss = float(log_loss(actual, probability))
     base_rate_loss = float(log_loss(actual, baseline))
     calibration_gap = _mean_calibration_gap(actual, probability)
+    transition_actual = actual[transition_mask]
+    transition_probability = probability[transition_mask]
+    transition_baseline = baseline[transition_mask]
+    transition_accuracy = float(
+        np.mean((transition_probability >= 0.5) == transition_actual)
+    )
+    transition_loss = float(
+        log_loss(transition_actual, transition_probability, labels=[0, 1])
+    )
+    transition_base_rate_loss = float(
+        log_loss(transition_actual, transition_baseline, labels=[0, 1])
+    )
+    transition_calibration_gap = _mean_calibration_gap(
+        transition_actual, transition_probability
+    )
     print(f"in-round diagnostics: {diagnostics}")
     print(
-        "in-round OOF metrics: "
+        "in-round OOF metrics (all rows, ungated): "
         f"observations={predictions.height}, games={predictions['game_id'].n_unique()}, "
         f"accuracy={accuracy:.6f}, log_loss={loss:.6f}, "
         f"base_rate_log_loss={base_rate_loss:.6f}, "
         f"10_bin_calibration_gap={calibration_gap:.6f}"
     )
+    print(
+        "in-round OOF metrics (transition rows, gated): "
+        f"observations={int(transition_mask.sum())}, "
+        f"accuracy={transition_accuracy:.6f}, log_loss={transition_loss:.6f}, "
+        f"base_rate_log_loss={transition_base_rate_loss:.6f}, "
+        f"10_bin_calibration_gap={transition_calibration_gap:.6f}"
+    )
     assert predictions.group_by("game_id").agg(pl.col("fold").n_unique())["fold"].max() == 1
-    assert accuracy >= 0.75
-    assert loss <= 0.46
-    assert loss < base_rate_loss
-    assert calibration_gap <= 0.07
+    assert transition_mask.any()
+    assert transition_accuracy >= 0.75
+    assert transition_loss <= 0.46
+    assert transition_loss < transition_base_rate_loss
+    assert transition_calibration_gap <= 0.07

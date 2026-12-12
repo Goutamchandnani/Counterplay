@@ -34,7 +34,15 @@ def test_round_elapsed_time_source_reports_timestamp_and_clock_fallbacks():
     )
 
 
-def _write_feed(path, series_id, game_id, plant_x, plant_y, defuser_position=None):
+def _write_feed(
+    path,
+    series_id,
+    game_id,
+    plant_x,
+    plant_y,
+    defuser_position=None,
+    plant_after_end=False,
+):
     players = []
     teams = [
         {"id": "team-a", "side": "attacker", "players": []},
@@ -127,7 +135,11 @@ def _write_feed(path, series_id, game_id, plant_x, plant_y, defuser_position=Non
         },
         {
             "sequenceNumber": 5,
-            "occurredAt": "2025-01-01T00:00:10Z",
+            "occurredAt": (
+                "2025-01-01T00:00:25Z"
+                if plant_after_end
+                else "2025-01-01T00:00:10Z"
+            ),
             "events": [
                 {
                     "id": f"{series_id}-plant",
@@ -232,17 +244,26 @@ def test_full_ingest_processes_series_and_assigns_cached_named_sites(tmp_path, c
     game_rows = []
     site_a, site_b = site_regions("Ascent")
     test_plants = (
-        ("s1", site_b.center_x, site_b.center_y, (site_b.center_x + 10, site_b.center_y)),
-        ("s2", site_b.center_x + 100, site_b.center_y, None),
-        ("s3", site_a.center_x, site_a.center_y, None),
-        ("s4", 0, 0, None),
-        ("s5", site_a.center_x + site_a.radius + 100, site_a.center_y, None),
+        ("s1", site_b.center_x, site_b.center_y, (site_b.center_x + 10, site_b.center_y), False),
+        ("s2", site_b.center_x + 100, site_b.center_y, None, False),
+        ("s3", site_a.center_x, site_a.center_y, None, False),
+        ("s4", 0, 0, None, False),
+        ("s5", site_a.center_x + site_a.radius + 100, site_a.center_y, None, False),
+        ("s6", site_a.center_x, site_a.center_y, None, True),
     )
-    for index, (series_id, plant_x, plant_y, defuser_position) in enumerate(test_plants, start=1):
+    for index, (series_id, plant_x, plant_y, defuser_position, plant_after_end) in enumerate(test_plants, start=1):
         game_id = f"game-{series_id}"
         feed_path = root / "val" / f"events_{series_id}_grid.jsonl.zst"
         supplement_path = root / "val-ability-supplements" / f"{series_id}.jsonl.zst"
-        _write_feed(feed_path, series_id, game_id, plant_x, plant_y, defuser_position)
+        _write_feed(
+            feed_path,
+            series_id,
+            game_id,
+            plant_x,
+            plant_y,
+            defuser_position,
+            plant_after_end,
+        )
         with zstandard.open(supplement_path, "wb"):
             pass
         series_rows.append(
@@ -285,17 +306,24 @@ def test_full_ingest_processes_series_and_assigns_cached_named_sites(tmp_path, c
 
     row_counts, _ = _write_full_ingest(root, output_dir, workers=2)
 
-    assert row_counts["series"] == 5
-    assert row_counts["games"] == 5
-    assert row_counts["rounds"] == 5
-    assert row_counts["kills"] == 5
+    assert row_counts["series"] == 6
+    assert row_counts["games"] == 6
+    assert row_counts["rounds"] == 6
+    assert row_counts["kills"] == 6
     assert row_counts["plant_snapshots"] == 50
     assert all((output_dir / f"{name}.parquet").is_file() for name in TABLE_NAMES)
     series = pl.read_parquet(output_dir / "series.parquet")
     rounds = pl.read_parquet(output_dir / "rounds.parquet")
     labels = {row["series_id"]: row["plant_site"] for row in rounds.to_dicts()}
     rounds_by_series = {row["series_id"]: row for row in rounds.to_dicts()}
-    assert rounds["planted"].to_list() == [True, True, True, True, True]
+    assert rounds["planted"].to_list() == [True] * 6
+    assert rounds_by_series["s6"]["planted_before_outcome"] is False
+    assert all(
+        rounds_by_series[series_id]["planted_before_outcome"] is True
+        for series_id in ("s1", "s2", "s3", "s4", "s5")
+    )
+    assert rounds_by_series["s6"]["plant_site"] is None
+    assert rounds_by_series["s6"]["plant_site_in_region"] is None
     assert rounds_by_series["s1"]["plant_position_source"] == "defuser_start"
     assert rounds_by_series["s2"]["plant_position_source"] == "alive_attacker_centroid"
     assert rounds_by_series["s3"]["plant_position_source"] == "alive_attacker_centroid"
@@ -313,9 +341,10 @@ def test_full_ingest_processes_series_and_assigns_cached_named_sites(tmp_path, c
     snapshots = pl.read_parquet(output_dir / "plant_snapshots.parquet")
     assert snapshots.filter(pl.col("player_id") == "s1-p0-1")["alive"].to_list() == [False]
     assert snapshots.filter(pl.col("alive"))["alive"].len() == 45
+    assert snapshots.filter(pl.col("series_id") == "s6").is_empty()
     round_start_players = pl.read_parquet(output_dir / "round_start_players.parquet")
-    assert round_start_players.filter(pl.col("is_active")).height == 50
-    assert round_start_players.filter(~pl.col("is_active")).height == 5
+    assert round_start_players.filter(pl.col("is_active")).height == 60
+    assert round_start_players.filter(~pl.col("is_active")).height == 6
     player_events = pl.read_parquet(output_dir / "player_events.parquet").filter(
         pl.col("series_id") == "s1"
     )
@@ -324,15 +353,15 @@ def test_full_ingest_processes_series_and_assigns_cached_named_sites(tmp_path, c
     assert player_events["alive_after"].to_list() == [False, True]
     assert player_events["sequence_number"].to_list() == [4, 7]
     assert player_events["t_s_source"].to_list() == ["occurred_at", "occurred_at"]
-    assert rounds["plant_time_s"].to_list() == [8.0] * 5
-    assert rounds["plant_time_source"].to_list() == ["occurred_at"] * 5
-    assert rounds["round_end_s"].to_list() == [18.0] * 5
-    assert rounds["round_end_time_source"].to_list() == ["occurred_at"] * 5
-    assert rounds["plant_sequence_number"].to_list() == [5] * 5
+    assert rounds_by_series["s6"]["plant_time_s"] == 23.0
+    assert rounds["plant_time_source"].to_list() == ["occurred_at"] * 6
+    assert rounds["round_end_s"].to_list() == [18.0] * 6
+    assert rounds["round_end_time_source"].to_list() == ["occurred_at"] * 6
+    assert rounds["plant_sequence_number"].to_list() == [5] * 6
     assert rounds_by_series["s1"]["round_end_sequence_number"] == 8
     assert all(
         rounds_by_series[series_id]["round_end_sequence_number"] == 7
-        for series_id in ("s2", "s3", "s4", "s5")
+        for series_id in ("s2", "s3", "s4", "s5", "s6")
     )
     assert snapshots.filter(pl.col("player_id") == "s1-bench").is_empty()
     assert labels["s1"] == labels["s2"] == "B"

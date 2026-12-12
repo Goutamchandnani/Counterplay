@@ -69,6 +69,7 @@ ROUNDS_SCHEMA = {
     "winner": pl.String,
     "win_condition": pl.String,
     "planted": pl.Boolean,
+    "planted_before_outcome": pl.Boolean,
     "plant_x": pl.Float64,
     "plant_y": pl.Float64,
     "plant_position_source": pl.String,
@@ -601,6 +602,7 @@ def _new_round(
         "winner": None,
         "win_condition": None,
         "planted": False,
+        "planted_before_outcome": False,
         "plant_x": None,
         "plant_y": None,
         "plant_position_source": None,
@@ -1173,9 +1175,17 @@ def parse_series(series_id: str | int, root: Path | None = None) -> dict[str, pl
             "bombExploded",
         }:
             round_record["planted"] = True
+        plant_time = round_record["plant_time_s"]
+        round_end = round_record["round_end_s"]
+        round_record["planted_before_outcome"] = bool(
+            round_record["planted"]
+            and plant_time is not None
+            and round_end is not None
+            and plant_time < round_end
+        )
 
     for round_key, round_record in rounds_by_key.items():
-        if not round_record["planted"]:
+        if not round_record["planted_before_outcome"]:
             continue
         plant_events = plant_events_by_round.get(round_key, [])
         direct_event = next(
@@ -1292,7 +1302,8 @@ def parse_series(series_id: str | int, root: Path | None = None) -> dict[str, pl
     player_events = _remap_event_rows(player_events, round_number_map)
     snapshot_rows = [
         row
-        for player_rows in snapshots_by_round.values()
+        for source_key, player_rows in snapshots_by_round.items()
+        if rounds_by_key[source_key]["planted_before_outcome"]
         for row in player_rows.values()
     ]
     snapshots = _remap_event_rows(snapshot_rows, round_number_map)

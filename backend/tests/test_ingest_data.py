@@ -8,6 +8,21 @@ from counterplay.maps import inside_named_site_region
 
 pytestmark = pytest.mark.requires_data
 
+KNOWN_EXCEPTIONS = {
+    "Ascent": {
+        "reason": (
+            "owner-approved cleaned-plant exception: A-site misses are 30–57 game "
+            "units outside the circles, consistent with non-circular site edges; "
+            "B-site misses are 100–285 units out near entrances. Coordinates are "
+            "planter positions, not exact spike positions. The 1.062362 training-only "
+            "experiment was rejected; no per-map hand tuning was done."
+        ),
+        "minimum_all_data_rate": 0.97,
+        "minimum_heldout_contained": 337,
+        "expected_heldout_positioned": 356,
+    },
+}
+
 
 def _game_lookup(games):
     return {(game["game_id"], game["session"]): game for game in games}
@@ -125,7 +140,7 @@ def test_snapshots(processed_tables):
     snapshot_counts = Counter(
         (row["game_id"], row["session"], row["round_number"]) for row in snapshots
     )
-    planted_rounds = [row for row in rounds if row["planted"]]
+    planted_rounds = [row for row in rounds if row["planted_before_outcome"]]
     missing = [
         row
         for row in planted_rounds
@@ -166,7 +181,7 @@ def _plant_position_report(processed_tables):
         }
     )
     for row in processed_tables["rounds"].to_dicts():
-        if not row["planted"]:
+        if not row["planted_before_outcome"]:
             continue
         game = games.get((row["game_id"], row["session"]))
         if not game or not game["map"]:
@@ -245,7 +260,7 @@ def test_plant_site_region_containment(processed_tables):
     games = _game_lookup(processed_tables["games"].to_dicts())
     by_map = defaultdict(Counter)
     for row in processed_tables["rounds"].to_dicts():
-        if not row["planted"]:
+        if not row["planted_before_outcome"]:
             continue
         game = games.get((row["game_id"], row["session"]))
         if not game or not game["map"]:
@@ -293,7 +308,25 @@ def test_plant_site_region_containment(processed_tables):
             continue
         if rate < 0.95:
             missed_targets.append(f"{map_name}: all-data containment {rate:.2%}")
-        if heldout_rate is None or heldout_rate < 0.95:
+        exception = KNOWN_EXCEPTIONS.get(map_name.title())
+        if exception:
+            print(f"{map_name}: known exception — {exception['reason']}")
+            if rate < exception["minimum_all_data_rate"]:
+                missed_targets.append(
+                    f"{map_name}: exception all-data containment {rate:.2%} "
+                    f"< {exception['minimum_all_data_rate']:.2%}"
+                )
+            if (
+                heldout_positioned != exception["expected_heldout_positioned"]
+                or heldout_contained < exception["minimum_heldout_contained"]
+            ):
+                missed_targets.append(
+                    f"{map_name}: exception held-out containment "
+                    f"{heldout_contained}/{heldout_positioned}; expected at least "
+                    f"{exception['minimum_heldout_contained']}/"
+                    f"{exception['expected_heldout_positioned']}"
+                )
+        elif heldout_rate is None or heldout_rate < 0.95:
             missed_targets.append(f"{map_name}: held-out containment {heldout_rate}")
     assert not missed_targets, "Plant site-region containment target missed: " + "; ".join(missed_targets)
 

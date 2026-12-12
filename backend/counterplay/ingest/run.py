@@ -46,8 +46,8 @@ def _parse_worker(arguments: tuple[str, str]) -> dict[str, pl.DataFrame]:
 def _print_plant_position_counts(
     round_frames: list[pl.DataFrame], game_rows: list[dict[str, object]]
 ) -> None:
-    game_maps = {
-        (str(game["game_id"]), int(game["session"])): str(game["map"] or "unknown")
+    games_by_key = {
+        (str(game["game_id"]), int(game["session"])): game
         for game in game_rows
     }
     sources = (
@@ -61,11 +61,18 @@ def _print_plant_position_counts(
     )
     totals = Counter()
     by_map = defaultdict(Counter)
+    plant_counts = {
+        population: Counter()
+        for population in ("all", "valid")
+    }
     for frame in round_frames:
         for row in frame.select(
             "game_id",
             "session",
             "planted",
+            "planted_before_outcome",
+            "plant_time_s",
+            "round_end_s",
             "plant_x",
             "plant_y",
             "plant_position_source",
@@ -73,7 +80,24 @@ def _print_plant_position_counts(
         ).to_dicts():
             if not row["planted"]:
                 continue
-            map_name = game_maps.get((row["game_id"], row["session"]), "unknown")
+            game = games_by_key.get((row["game_id"], row["session"]), {})
+            populations = ["all"]
+            if game.get("session_valid"):
+                populations.append("valid")
+            for population in populations:
+                counts = plant_counts[population]
+                counts["raw"] += 1
+                if row["planted_before_outcome"]:
+                    counts["before_outcome"] += 1
+                if row["plant_time_s"] is None or row["round_end_s"] is None:
+                    counts["missing_timing"] += 1
+                elif row["plant_time_s"] > row["round_end_s"]:
+                    counts["after_outcome"] += 1
+                elif row["plant_time_s"] == row["round_end_s"]:
+                    counts["at_outcome"] += 1
+            if not row["planted_before_outcome"]:
+                continue
+            map_name = str(game.get("map") or "unknown")
             has_position = row["plant_x"] is not None and row["plant_y"] is not None
             source = row["plant_position_source"] if has_position else "unresolved"
             source = source or "unresolved"
@@ -82,7 +106,15 @@ def _print_plant_position_counts(
             if row["plant_site_source"] == "centroid_rejected":
                 by_map[map_name]["centroid_rejected"] += 1
 
-    print("Plant position sources (planted rounds):")
+    for population, counts in plant_counts.items():
+        print(
+            f"Plant rounds ({population} sessions): raw feed={counts['raw']}, "
+            f"before outcome={counts['before_outcome']}, "
+            f"after outcome={counts['after_outcome']}, "
+            f"at outcome={counts['at_outcome']}, "
+            f"missing timing={counts['missing_timing']}"
+        )
+    print("Plant position sources (plants before outcome):")
     for source in sources:
         print(f"  {source}: {totals[source]}")
     for source in sorted(set(totals) - set(sources)):

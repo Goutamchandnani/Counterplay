@@ -51,7 +51,7 @@ def build_in_round_examples(
     round_start_players: pl.DataFrame,
     player_events: pl.DataFrame,
 ) -> tuple[pl.DataFrame, dict[str, int]]:
-    """Reconstruct active player counts at observed pre-outcome state changes."""
+    """Reconstruct active player counts from round start through pre-outcome changes."""
     valid_games = {
         (row["game_id"], row["session"]): row
         for row in games.to_dicts()
@@ -77,7 +77,10 @@ def build_in_round_examples(
         diagnostics["scored_valid_rounds"] += 1
         end_source = round_row.get("round_end_time_source") or "missing"
         diagnostics[f"round_end_time_source_{end_source}"] += 1
-        if round_row["planted"]:
+        planted_before_outcome = round_row.get("planted_before_outcome")
+        if planted_before_outcome is None:
+            planted_before_outcome = round_row["planted"]
+        if planted_before_outcome:
             plant_source = round_row.get("plant_time_source") or "missing"
             diagnostics[f"plant_time_source_{plant_source}"] += 1
         round_key = (*game_key, round_row["round_number"])
@@ -121,8 +124,18 @@ def build_in_round_examples(
                 for row in start_rows
             ):
                 reason = "inconsistent_round_start_roster"
+            elif any(
+                sum(
+                    bool(row["alive"])
+                    for row in start_rows
+                    if (row["team_id"] == round_row["attacking_team"]) == is_attacker
+                )
+                != PLAYERS_PER_TEAM
+                for is_attacker in (True, False)
+            ):
+                reason = "invalid_initial_alive_counts"
 
-        planted = bool(round_row["planted"])
+        planted = bool(planted_before_outcome)
         plant_time = round_row["plant_time_s"]
         plant_state_available = False
         if reason is None and planted:
@@ -219,15 +232,38 @@ def build_in_round_examples(
         alive_by_player = {row["player_id"]: bool(row["alive"]) for row in start_rows}
         transition_index = 0
         target = int(round_row["winner"] == round_row["attacking_team"])
+        initial_attackers_alive = sum(
+            alive_by_player[row["player_id"]]
+            for row in start_rows
+            if row["team_id"] == round_row["attacking_team"]
+        )
+        initial_defenders_alive = sum(
+            alive_by_player[row["player_id"]]
+            for row in start_rows
+            if row["team_id"] != round_row["attacking_team"]
+        )
+        examples.append(
+            {
+                "game_id": round_row["game_id"],
+                "series_id": round_row["series_id"],
+                "session": round_row["session"],
+                "round_number": round_row["round_number"],
+                "time_s": 0.0,
+                "attackers_alive": int(initial_attackers_alive),
+                "defenders_alive": int(initial_defenders_alive),
+                "planted": 0,
+                "time_since_plant_s": 0.0,
+                "target_attacker_win": target,
+            }
+        )
         sample_times = {float(event["t_s"]) for event in round_events}
         if plant_state_available:
             sample_times.add(float(plant_time))
         valid_sample_times = sorted(
-            time for time in sample_times if 0 <= time < end_time
+            time for time in sample_times if 0 < time < end_time
         )
         if not valid_sample_times:
             diagnostics["no_observed_state_change"] += 1
-            continue
         for time_s in valid_sample_times:
             while (
                 transition_index < len(round_events)

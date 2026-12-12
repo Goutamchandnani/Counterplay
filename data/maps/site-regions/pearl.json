@@ -1,16 +1,16 @@
 {
   "map": "Pearl",
   "coordinate_system": "Valorant game-space x/y units; matches Valorant API callout locations.",
-  "method": "Use valid-session planted rounds with finite positions. Hold out a series when int(SHA-256(series_id)[:8], 16) modulo 5 is zero. Cluster remaining positions with DBSCAN(eps=1500, min_samples=1), then assign distinct clusters to API Site callouts by minimum total center distance. Non-anchor site centers are cluster centroids rounded to one decimal. Radius is max(1200, 1.12 times the training-cluster 95th-percentile radial distance), rounded to one decimal. Bind and Icebox centers use API Site callout anchors. Bind B radius is fixed at 1250; Icebox A at 2070; Icebox B retains its existing 2040 radius without widening. Raw plant points are not stored.",
+  "method": "Use valid-session rounds with planted_before_outcome=true and finite positions. Hold out a series when int(SHA-256(series_id)[:8], 16) modulo 5 is zero. Cluster remaining positions with DBSCAN(eps=1500, min_samples=1), then assign distinct clusters to API Site callouts by minimum total center distance. Non-anchor site centers are cluster centroids rounded to one decimal. Radius is max(1200, 1.12 times the training-cluster 95th-percentile radial distance), rounded to one decimal. Bind and Icebox centers use API Site callout anchors. Bind B radius is fixed at 1250; Icebox A at 2070; Icebox B retains its existing 2040 radius without widening. Raw plant points are not stored.",
   "regions": [
     {
       "site": "A",
       "shape": "circle",
       "center": [
-        7508.7,
+        7509.8,
         4532.6
       ],
-      "radius": 1206.2,
+      "radius": 1204.7,
       "callout_location": [
         6613.846,
         5569.5254
@@ -20,8 +20,8 @@
       "site": "B",
       "shape": "circle",
       "center": [
-        6574.3,
-        -4115.1
+        6580.3,
+        -4113.9
       ],
       "radius": 1200.0,
       "callout_location": [

@@ -125,3 +125,60 @@
 - **Findings fixed during self-review:** Added terminal sequence/event-index checks after finding timestamps alone could admit post-outcome evidence; changed equal-time handling to exclude only evidence at the terminal boundary; added time-source telemetry after identifying an unreported fallback branch; made the synthetic ingest assertion key on series ID because parallel worker completion order is nondeterministic. The final suite is green after these fixes.
 - **Remaining uncertainty:** 1,610 plant times are after round end, two plant source sequences follow the outcome, two player-event sequences contradict timestamps, one event precedes the outcome in sequence but follows it in time, one death has no confirmed intervening revive, seven rounds have no state-changing event, and four terminal timestamps are absent; all are reported and excluded from affected in-round examples. The first-kill percentile population is all team-series with scored valid rounds, not series metadata rows with no usable game. Ascent's held-out map containment remains fragile at 95.25% (361/379), as already logged in Phase 2.1.
 - **Builder/reviewer:** Built by Junie (`gpt-6-luna`); independent review by Claude Opus 5.5 is pending publication and the ready-to-paste prompt.
+
+### Phase 3.1 post-outcome plant and Ascent containment follow-up (unpublished)
+
+- **Owner direction:** Treat plants at or after round outcome as unplanted for site labels, snapshots, containment, and in-round state. Keep the Phase 3 in-round quality gate on transition rows only; include `t=0` states for timelines and training, report their metrics separately without gating. Diagnose Ascent before any geometry adjustment; any global radius choice must use training positions only, preserve the 1,200-unit floor and approved overrides, and be evaluated on held-out positions only after selection.
+- **Ablation** (accuracy, log-loss, and mean 10-bin calibration gap):
+
+  | Variant | Rows evaluated | Count | Accuracy | Log-loss | Calibration gap |
+  |---|---|---:|---:|---:|---:|
+  | A — Phase 3 baseline | All | 270,777 | 0.791097 | 0.429005 | 0.003954 |
+  | A — Phase 3 baseline | Transitions | 270,777 | 0.791097 | 0.429005 | 0.003954 |
+  | B — post-round fix only | All | 280,488 | 0.791114 | 0.430738 | 0.003718 |
+  | B — post-round fix only | Transitions | 280,488 | 0.791114 | 0.430738 | 0.003718 |
+  | C — `t=0` rows only | All | 309,745 | 0.754627 | 0.462277 | 0.003280 |
+  | C — `t=0` rows only | Transitions | 270,777 | 0.790953 | 0.429051 | 0.003644 |
+  | D — both changes | All | 321,073 | 0.756460 | 0.463972 | 0.003103 |
+  | D — both changes | Transitions | 280,488 | 0.791242 | 0.430881 | 0.003223 |
+
+  Transition-row base-rate log-loss was 0.693120 (A), 0.692151 (B), 0.693050 (C), and 0.692114 (D). All transition-only gates passed; all-row C/D log-loss is reported but is not gated.
+- **Cleaned-plant refit and diagnosis:** The fitter uses valid-session, finite-position rows with `planted_before_outcome=true`; valid sessions contain 26,603 such plants, 1,610 plants after outcome, and 2 at the outcome timestamp. The local/ignored overlay `docs/debug/ascent-misses.png` shows 19 held-out and 48 training positions outside the Ascent circles. A-site misses are 30–57 game units beyond the circles, consistent with a non-circular site edge; B-site misses are 100–285 units out near entrances. Plant coordinates are planter positions, not exact spike positions, so they cannot establish the bomb's precise location. Cleaned refit centers changed from pre-cleaning A `[5680.2, -7045.6]` and B `[-3616.4, -7263.1]` to final A `[5675.5, -7051.0]` and B `[-3632.6, -7246.6]`.
+- **Rejected training-only multiplier experiment:** A global `1.062362` multiplier was tried using training data only, but it made the circles smaller than the original 1.12 method. It raised Ascent training containment to 1,758/1,812 (97.02%) while lowering held-out containment to 336/356 (94.38%). The experiment was rejected and `RADIUS_SCALE` restored to `1.12`; no per-map hand tuning was done. Its training-only report (not the final geometry) was:
+
+  | Map | Training contained / positioned | Rate |
+  |---|---:|---:|
+  | Abyss | 637/641 | 99.38% |
+  | Ascent | 1,758/1,812 | 97.02% |
+  | Bind | 1,375/1,387 | 99.13% |
+  | Breeze | 833/839 | 99.28% |
+  | Corrode | 1,001/1,003 | 99.80% |
+  | Fracture | 938/938 | 100.00% |
+  | Haven | 4,446/4,472 | 99.42% |
+  | Icebox | 1,347/1,352 | 99.63% |
+  | Lotus | 3,840/3,874 | 99.12% |
+  | Pearl | 1,828/1,829 | 99.95% |
+  | Split | 2,212/2,274 | 97.27% |
+  | Summit | 45/46 | 97.83% (reported, not gated) |
+  | Sunset | 1,560/1,566 | 99.62% |
+
+- **Final cleaned-plant 1.12 containment:** The computed test reports all-data / held-out counts below. The Ascent exception is owner-approved and bounded by at least 97% all-data containment and at least 337/356 held-out positions; every other map with at least 100 plants retains the 95% held-out gate. Summit is reported without gating.
+
+  | Map | Plants | All-data contained / positioned | Held-out contained / positioned |
+  |---|---:|---:|---:|
+  | Abyss | 823 | 821/822 (99.88%) | 116/117 (99.15%) |
+  | Ascent | 2,255 | 2,183/2,250 (97.02%) | 337/356 (94.66%; approved exception) |
+  | Bind | 1,859 | 1,773/1,824 (97.20%) | 251/255 (98.43%) |
+  | Breeze | 1,072 | 1,072/1,072 (100.00%) | 123/123 (100.00%) |
+  | Corrode | 1,184 | 1,181/1,183 (99.83%) | 88/88 (100.00%) |
+  | Fracture | 1,178 | 1,178/1,178 (100.00%) | 210/210 (100.00%) |
+  | Haven | 5,748 | 5,706/5,743 (99.36%) | 953/959 (99.37%) |
+  | Icebox | 1,761 | 1,703/1,710 (99.59%) | 304/305 (99.67%) |
+  | Lotus | 4,753 | 4,698/4,738 (99.16%) | 764/770 (99.22%) |
+  | Pearl | 2,435 | 2,430/2,433 (99.88%) | 501/503 (99.60%) |
+  | Split | 2,934 | 2,855/2,932 (97.37%) | 505/517 (97.68%) |
+  | Summit | 46 | 46/46 (100.00%) | no held-out plants (not gated) |
+  | Sunset | 1,854 | 1,838/1,845 (99.62%) | 249/250 (99.60%) |
+
+- **Fresh ingest and focused verification:** Full ingest regenerated 857 series in 402.27 seconds; processed tables total 158.62 MiB. All-session plant counts were 29,575 raw, 27,902 before outcome, 1,661 after outcome, 2 at outcome, and 10 without timing; valid-session counts were 28,215 raw, 26,603 before outcome, 1,610 after outcome, and 2 at outcome. All-session before-outcome source counts are `planter_event=27,373`, `snapshot_planter=0`, `defuser_start=292`, `defuser_event=0`, `spike_event=0`, `alive_attacker_centroid=111`, and `unresolved=126`; the per-map centroid-rejected total is 14. All 26,603 valid before-outcome plants have 10 snapshot rows. The regeneration test passed, and the containment test passed with the explicit exception.
+- **Disposition:** The owner-approved 1.12 refit and Ascent exception are in place. Phase 3.1 remains in progress pending the requested remaining breakdown/tests, full-suite self-review, and publication checks.

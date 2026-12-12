@@ -85,7 +85,7 @@ def _plant_positions(processed_dir: Path) -> dict[str, list[dict[str, Any]]]:
     )
     rows = (
         rounds.filter(
-            pl.col("planted")
+            pl.col("planted_before_outcome")
             & pl.col("plant_x").is_not_null()
             & pl.col("plant_y").is_not_null()
         )
@@ -242,13 +242,15 @@ def fit_site_regions(
             "map": map_name,
             "coordinate_system": COORDINATE_SYSTEM,
             "method": (
-                "Use valid-session planted rounds with finite positions. Hold out a series "
+                "Use valid-session rounds with planted_before_outcome=true and finite "
+                "positions. Hold out a series "
                 "when int(SHA-256(series_id)[:8], 16) modulo 5 is zero. Cluster remaining "
                 "positions with DBSCAN(eps=1500, min_samples=1), then assign distinct "
                 "clusters to API Site callouts by minimum total center distance. Non-anchor "
                 "site centers are cluster centroids rounded to one decimal. Radius is "
-                "max(1200, 1.12 times the training-cluster 95th-percentile radial distance), "
-                "rounded to one decimal. Bind and Icebox centers use API Site callout anchors. "
+                f"max(1200, {RADIUS_SCALE:g} times the training-cluster "
+                "95th-percentile radial distance), rounded to one decimal. Bind and Icebox centers "
+                "use API Site callout anchors. "
                 "Bind B radius is fixed at 1250; Icebox A at 2070; Icebox B retains its "
                 "existing 2040 radius without widening. Raw plant points are not stored."
             ),
