@@ -185,21 +185,30 @@ def build_series_breakdown(
             round_row["session"],
             round_row["round_number"],
         )
-        prediction_key = (*round_key, team_id)
+        attacking_team = round_row["attacking_team"]
+        prediction_key = (*round_key, attacking_team)
         prediction = pre_predictions.get(prediction_key)
         if prediction is None:
             raise ValueError(f"missing pre-round OOF prediction for {prediction_key}")
         actual_win = int(round_row["winner"] == team_id)
-        if "actual_win" not in prediction or prediction["actual_win"] != actual_win:
+        actual_attacker_win = int(round_row["winner"] == attacking_team)
+        if (
+            "actual_win" not in prediction
+            or prediction["actual_win"] != actual_attacker_win
+        ):
             raise ValueError(f"pre-round OOF label disagrees with round result: {prediction_key}")
+        attacker_probability = float(prediction["oof_probability"])
+        team_probability = (
+            attacker_probability if team_id == attacking_team else 1.0 - attacker_probability
+        )
 
         map_name = game["map"]
         totals = map_totals[map_name]
         totals["round_count"] += 1
         totals["actual_rounds"] += actual_win
-        totals["expected"] += float(prediction["oof_probability"])
+        totals["expected"] += team_probability
 
-        timeline = [(0.0, float(prediction["oof_probability"]))]
+        timeline = [(0.0, team_probability)]
         state_predictions = in_predictions_by_round.get(round_key, [])
         if any(
             state["time_s"] is None or not math.isfinite(float(state["time_s"]))
@@ -247,7 +256,7 @@ def build_series_breakdown(
                 "map": map_name,
                 "round_number": round_row["round_number"],
                 "actual_win": actual_win,
-                "pre_round_win_probability": float(prediction["oof_probability"]),
+                "pre_round_win_probability": team_probability,
                 "swing_against": -largest_drop,
                 "swing_from_probability": drop_from,
                 "swing_to_probability": drop_to,

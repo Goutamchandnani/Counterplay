@@ -216,12 +216,23 @@ def test_c9_nrg_breakdown_targets_use_oof_predictions(processed_tables):
     breakdown = build_series_breakdown(
         "2843069", cloud9_id, games, rounds, kills, pre_oof, in_oof
     )
+    nrg_id = (
+        target_game["team_a"]
+        if target_game["team_a_name"] == "NRG"
+        else target_game["team_b"]
+    )
+    nrg_breakdown = build_series_breakdown(
+        "2843069", nrg_id, games, rounds, kills, pre_oof, in_oof
+    )
 
     corrode = next(row for row in breakdown["maps"] if row["map"].casefold() == "corrode")
     assert corrode["actual_rounds"] == 2
     assert 4.5 <= corrode["expected_rounds"] <= 8.5
     assert breakdown["actual_rounds"] == 25
     assert 27 <= breakdown["expected_rounds"] <= 34
+    assert breakdown["expected_rounds"] + nrg_breakdown["expected_rounds"] == pytest.approx(
+        sum(row["round_count"] for row in breakdown["maps"]), abs=0.01
+    )
 
     league = team_series_first_kill_rates(games, rounds, kills)
     assert breakdown["league_team_series_count"] == league.height
