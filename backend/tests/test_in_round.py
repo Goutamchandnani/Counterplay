@@ -265,6 +265,55 @@ def test_alive_monotonic_constraints_are_configured_and_hold_after_fit():
         assert np.all(np.diff(probabilities) <= 1e-12)
 
 
+@pytest.mark.requires_data
+def test_monotonic(processed_tables):
+    examples, _ = build_in_round_examples(
+        processed_tables["games"],
+        processed_tables["rounds"],
+        processed_tables["round_start_players"],
+        processed_tables["player_events"],
+    )
+    model = _new_in_round_model()
+    model.fit(
+        examples.select(FEATURE_COLUMNS).to_numpy(),
+        examples["target_attacker_win"].to_numpy(),
+    )
+
+    grid = ((30.0, 0, 0.0), (30.0, 1, 5.0), (90.0, 0, 0.0), (90.0, 1, 60.0))
+    for time_s, planted, time_since_plant_s in grid:
+        for defenders_alive in range(6):
+            attacker_states = pl.DataFrame(
+                [
+                    {
+                        "attackers_alive": attackers_alive,
+                        "defenders_alive": defenders_alive,
+                        "time_s": time_s,
+                        "planted": planted,
+                        "time_since_plant_s": time_since_plant_s,
+                    }
+                    for attackers_alive in range(6)
+                ]
+            ).select(FEATURE_COLUMNS)
+            probabilities = model.predict_proba(attacker_states.to_numpy())[:, 1]
+            assert np.all(np.diff(probabilities) >= -1e-12)
+
+        for attackers_alive in range(6):
+            defender_states = pl.DataFrame(
+                [
+                    {
+                        "attackers_alive": attackers_alive,
+                        "defenders_alive": defenders_alive,
+                        "time_s": time_s,
+                        "planted": planted,
+                        "time_since_plant_s": time_since_plant_s,
+                    }
+                    for defenders_alive in range(6)
+                ]
+            ).select(FEATURE_COLUMNS)
+            probabilities = model.predict_proba(defender_states.to_numpy())[:, 1]
+            assert np.all(np.diff(probabilities) <= 1e-12)
+
+
 def test_in_round_oof_keeps_games_in_one_fold():
     rows = []
     for game_number in range(5):
@@ -356,3 +405,13 @@ def test_in_round_oof_meets_quality_and_calibration_targets(processed_tables):
     assert transition_loss <= 0.46
     assert transition_loss < transition_base_rate_loss
     assert transition_calibration_gap <= 0.07
+
+
+@pytest.mark.requires_data
+def test_model_quality(processed_tables):
+    test_in_round_oof_meets_quality_and_calibration_targets(processed_tables)
+
+
+@pytest.mark.requires_data
+def test_calibration(processed_tables):
+    test_in_round_oof_meets_quality_and_calibration_targets(processed_tables)

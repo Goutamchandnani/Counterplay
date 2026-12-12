@@ -256,3 +256,13 @@ def test_c9_nrg_breakdown_targets_use_oof_predictions(processed_tables):
     league = team_series_first_kill_rates(games, rounds, kills)
     assert breakdown["league_team_series_count"] == league.height
     assert 0 <= breakdown["first_kill_rate_percentile"] <= 100
+
+
+@pytest.mark.requires_data
+def test_breakdown_c9_nrg(processed_tables):
+    test_c9_nrg_breakdown_targets_use_oof_predictions(processed_tables)
+
+
+@pytest.mark.requires_data
+def test_percentiles(processed_tables):
+    test_c9_nrg_breakdown_targets_use_oof_predictions(processed_tables)
