@@ -44,6 +44,15 @@ def test_scientific_notation_claims_are_extracted_and_verified():
     assert not verify_numeric_claims(claims, {})
 
 
+def test_leading_and_trailing_dot_numeric_claims_are_extracted_as_full_tokens():
+    claims = ".5, .5e3, and 1.e3."
+
+    assert unverified_numeric_claims(claims, {}) == [".5", ".5e3", "1.e3"]
+    assert verify_numeric_claims(
+        claims, {"fraction": 0.5, "scaled": 500, "count": 1000}
+    )
+
+
 def test_identifier_values_are_not_numeric_evidence():
     claim = "The team won 2843069 rounds."
 

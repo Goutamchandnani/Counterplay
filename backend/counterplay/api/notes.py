@@ -20,7 +20,7 @@ MAX_TIMEOUT_SECONDS = 1.0
 MAX_DRAFT_ATTEMPTS = 3
 
 _NUMBER_PATTERN = re.compile(
-    r"(?<![\w.])(?P<number>[+-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?(?:[eE][+-]?\d+)?)(?P<percent>\s*%)?(?![\w])"
+    r"(?<![\w.])(?P<number>[+-]?(?:(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?)(?P<percent>\s*%)?(?![\w])"
 )
 _SENTENCE_SPLIT = re.compile(r"(?<=[.!?])\s+|\n+")
 _NUMBER_WORD_VALUES = {
