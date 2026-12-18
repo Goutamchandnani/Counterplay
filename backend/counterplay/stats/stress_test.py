@@ -420,6 +420,16 @@ def _finite_coordinates(x: Any, y: Any) -> tuple[float, float] | None:
     return point
 
 
+def _finite_time(value: Any) -> float | None:
+    if value is None:
+        return None
+    try:
+        time_s = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return time_s if math.isfinite(time_s) else None
+
+
 def _enrich_observed_positions(
     matches: Sequence[Mapping[str, Any]],
     plant_snapshots: pl.DataFrame,
@@ -434,7 +444,11 @@ def _enrich_observed_positions(
     for snapshot in plant_snapshots.to_dicts():
         key = (snapshot["game_id"], snapshot["session"], snapshot["round_number"])
         match = matching_keys.get(key)
-        if match is None or snapshot.get("team_id") != match["defending_team_id"]:
+        if (
+            match is None
+            or snapshot.get("team_id") != match["defending_team_id"]
+            or snapshot.get("alive") is not True
+        ):
             continue
         point = _finite_coordinates(snapshot.get("x"), snapshot.get("y"))
         if point is None:
@@ -464,6 +478,35 @@ def _enrich_observed_positions(
         match = matching_keys.get(key)
         if match is None:
             continue
+        event_time_s = _finite_time(kill.get("t_s"))
+        outcome_time_s = _finite_time(match.get("round_end_s"))
+        if (
+            event_time_s is None
+            or outcome_time_s is None
+            or event_time_s > outcome_time_s
+        ):
+            continue
+
+        plant_time_s = _finite_time(match.get("plant_time_s"))
+        phase = (
+            None
+            if plant_time_s is None
+            else "pre_plant"
+            if event_time_s < plant_time_s
+            else "post_plant"
+        )
+        killer_team_id = kill.get("killer_team_id")
+        victim_team_id = kill.get("victim_team_id")
+
+        def side_for_team(team_id: Any) -> str | None:
+            if team_id == match["attacking_team"]:
+                return "attacker"
+            if team_id == match["defending_team_id"]:
+                return "defender"
+            return None
+
+        killer_side = side_for_team(killer_team_id)
+        victim_side = side_for_team(victim_team_id)
         for role, player_column, x_column, y_column in (
             ("killer", "killer_id", "killer_x", "killer_y"),
             ("victim", "victim_id", "victim_x", "victim_y"),
@@ -480,9 +523,15 @@ def _enrich_observed_positions(
                     "round_number": kill["round_number"],
                     "event_id": kill.get("grid_event_id"),
                     "occurred_at": kill.get("occurred_at"),
-                    "time_s": kill.get("t_s"),
+                    "time_s": event_time_s,
                     "player_id": kill.get(player_column),
+                    "killer_team_id": killer_team_id,
+                    "victim_team_id": victim_team_id,
+                    "killer_side": killer_side,
+                    "victim_side": victim_side,
                     "position_role": role,
+                    "phase": phase,
+                    "outcome_time_s": outcome_time_s,
                     "source": "kill_event",
                     "game_x": point[0],
                     "game_y": point[1],
@@ -554,9 +603,20 @@ def run_stress_test(
         "metadata": {
             "matching_rule": (
                 "valid opponent rounds on the requested map where the opponent played "
-                "opposite the planned side; planted_before_outcome=true; exact named "
-                "site; inclusive plant-time bounds when supplied"
+                "opposite the planned side; exact named site; "
+                "planted_before_outcome=true; inclusive plant-time bounds when supplied"
             ),
+            "sample_caveats": [
+                "Opponent and league rates are conditional on a plant occurring "
+                "before the round outcome; failed executes without such a plant are "
+                "excluded from both rates.",
+                "The request team is validated to differ from the opponent, but the "
+                "opponent sample includes its rounds against all teams, not only the "
+                "request team.",
+                "When selected-series chronology is requested, the cutoff is applied "
+                "per game: candidate game.started_at must be strictly earlier than "
+                "the selected series' earliest valid game start.",
+            ],
             "markers_filter_rounds": False,
             "marker_limitation": (
                 "Route and utility markers are display-only; GRID positions are "

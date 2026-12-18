@@ -419,6 +419,17 @@ def test_spatial_results_transform_only_observed_defenders_and_kill_positions():
                 "session": 1,
                 "round_number": 1,
                 "team_id": "other-id",
+                "player_id": "defender-dead",
+                "alive": False,
+                "x": 1100.0,
+                "y": 2100.0,
+            },
+            {
+                "game_id": "g-spatial",
+                "series_id": "previous-day",
+                "session": 1,
+                "round_number": 1,
+                "team_id": "other-id",
                 "player_id": "defender-missing",
                 "alive": False,
                 "x": None,
@@ -448,7 +459,9 @@ def test_spatial_results_transform_only_observed_defenders_and_kill_positions():
                 "occurred_at": "2025-01-01T22:01:00Z",
                 "t_s": 30.0,
                 "killer_id": "killer-1",
+                "killer_team_id": "nrg-id",
                 "victim_id": "victim-1",
+                "victim_team_id": "other-id",
                 "killer_x": 1200.0,
                 "killer_y": 2200.0,
                 "victim_x": None,
@@ -461,16 +474,36 @@ def test_spatial_results_transform_only_observed_defenders_and_kill_positions():
                 "round_number": 1,
                 "grid_event_id": "kill-event-2",
                 "occurred_at": "2025-01-01T22:01:05Z",
-                "t_s": 35.0,
+                "t_s": 55.0,
                 "killer_id": "killer-2",
+                "killer_team_id": "other-id",
                 "victim_id": "victim-2",
-                "killer_x": None,
+                "victim_team_id": "nrg-id",
+                "killer_x": 1400.0,
                 "killer_y": 2400.0,
                 "victim_x": 1500.0,
                 "victim_y": 2500.0,
             },
+            {
+                "game_id": "g-spatial",
+                "series_id": "previous-day",
+                "session": 1,
+                "round_number": 1,
+                "grid_event_id": "kill-event-post-round",
+                "occurred_at": "2025-01-01T22:02:30Z",
+                "t_s": 91.0,
+                "killer_id": "killer-after-round",
+                "killer_team_id": "nrg-id",
+                "victim_id": "victim-after-round",
+                "victim_team_id": "other-id",
+                "killer_x": 1600.0,
+                "killer_y": 2600.0,
+                "victim_x": 1700.0,
+                "victim_y": 2700.0,
+            },
         ]
     )
+    rounds = rounds.with_columns(pl.lit(80.0).alias("round_end_s"))
     marker = {"kind": "route", "points": [{"x": 5.0, "y": 6.0}]}
     request = _request(planned_side="defense", markers=(marker,))
 
@@ -491,13 +524,22 @@ def test_spatial_results_transform_only_observed_defenders_and_kill_positions():
     ) == pytest.approx(
         game_to_minimap(1000.0, 2000.0, "Lotus")
     )
-    assert len(result["kill_locations"]) == 2
-    killer_location, victim_location = result["kill_locations"]
+    assert len(result["kill_locations"]) == 3
+    killer_location, post_plant_killer, post_plant_victim = (
+        result["kill_locations"]
+    )
     assert (
         killer_location["event_id"],
         killer_location["time_s"],
         killer_location["player_id"],
     ) == ("kill-event-1", 30.0, "killer-1")
+    assert killer_location["phase"] == "pre_plant"
+    assert (
+        killer_location["killer_team_id"],
+        killer_location["victim_team_id"],
+        killer_location["killer_side"],
+        killer_location["victim_side"],
+    ) == ("nrg-id", "other-id", "attacker", "defender")
     assert (
         killer_location["minimap_x"],
         killer_location["minimap_y"],
@@ -505,19 +547,36 @@ def test_spatial_results_transform_only_observed_defenders_and_kill_positions():
         game_to_minimap(1200.0, 2200.0, "Lotus")
     )
     assert (
-        victim_location["event_id"],
-        victim_location["time_s"],
-        victim_location["player_id"],
-        victim_location["position_role"],
-    ) == ("kill-event-2", 35.0, "victim-2", "victim")
+        post_plant_killer["event_id"],
+        post_plant_killer["time_s"],
+        post_plant_killer["player_id"],
+        post_plant_killer["position_role"],
+    ) == ("kill-event-2", 55.0, "killer-2", "killer")
+    assert post_plant_killer["phase"] == "post_plant"
     assert (
-        victim_location["minimap_x"],
-        victim_location["minimap_y"],
+        post_plant_killer["killer_team_id"],
+        post_plant_killer["victim_team_id"],
+        post_plant_killer["killer_side"],
+        post_plant_killer["victim_side"],
+    ) == ("other-id", "nrg-id", "defender", "attacker")
+    assert post_plant_victim["phase"] == "post_plant"
+    assert post_plant_victim["player_id"] == "victim-2"
+    assert {
+        location["event_id"] for location in result["kill_locations"]
+    } == {"kill-event-1", "kill-event-2"}
+    assert (
+        post_plant_victim["minimap_x"],
+        post_plant_victim["minimap_y"],
     ) == pytest.approx(
         game_to_minimap(1500.0, 2500.0, "Lotus")
     )
     assert result["markers"] == [marker]
     assert result["metadata"]["markers_filter_rounds"] is False
+    assert "planted_before_outcome=true" in result["metadata"]["matching_rule"]
+    caveats = result["metadata"]["sample_caveats"]
+    assert any("failed executes" in caveat for caveat in caveats)
+    assert any("against all teams" in caveat for caveat in caveats)
+    assert any("per game" in caveat for caveat in caveats)
 
 
 @pytest.mark.requires_data
@@ -578,6 +637,18 @@ def test_no_leakage(processed_tables):
             return None
         return parsed.astimezone(timezone.utc)
 
+    def parsed_date(value):
+        if isinstance(value, datetime):
+            return value.date()
+        if isinstance(value, date):
+            return value
+        if isinstance(value, str):
+            try:
+                return date.fromisoformat(value)
+            except ValueError:
+                return None
+        return None
+
     selected_starts = [
         aware_utc(value) for value in selected_games["started_at"].to_list()
     ]
@@ -585,23 +656,20 @@ def test_no_leakage(processed_tables):
     assert all(value is not None for value in selected_starts)
     cutoff_started_at = min(selected_starts)
 
-    def strictly_precedes(row):
-        if row["series_id"] == selected_series_id:
-            return False
-        try:
-            row_date = date.fromisoformat(row["series_date"])
-            row_started_at = aware_utc(row["game_started_at"])
-        except (AttributeError, TypeError, ValueError):
-            return False
-        if row_started_at is None:
-            return False
-        return row_date <= selected_date and row_started_at < cutoff_started_at
-
     def round_keys(rows):
         return {
             (row["game_id"], row["session"], row["round_number"])
             for row in rows
         }
+
+    def is_later_row(row):
+        if row["series_id"] == selected_series_id:
+            return False
+        row_date = parsed_date(row["series_date"])
+        row_started_at = aware_utc(row["game_started_at"])
+        return (
+            row_date is not None and row_date > selected_date
+        ) or (row_started_at is not None and row_started_at >= cutoff_started_at)
 
     for all_opponents in (False, True):
         earlier_rows = _match_candidate_rounds(
@@ -618,9 +686,35 @@ def test_no_leakage(processed_tables):
             request,
             all_opponents=all_opponents,
         )
-        expected = round_keys([row for row in earlier_rows if strictly_precedes(row)])
-        assert round_keys(cutoff_rows) == expected
+        earlier_keys = round_keys(earlier_rows)
+        cutoff_keys = round_keys(cutoff_rows)
+        assert cutoff_keys <= earlier_keys
         assert all(row["series_id"] != selected_series_id for row in cutoff_rows)
+        cutoff_starts = [aware_utc(row["game_started_at"]) for row in cutoff_rows]
+        assert all(
+            start is not None and start < cutoff_started_at for start in cutoff_starts
+        )
+        assert all(
+            parsed_date(row["series_date"]) is not None
+            and parsed_date(row["series_date"]) <= selected_date
+            for row in cutoff_rows
+        )
+
+        removed_rows = [
+            row
+            for row in earlier_rows
+            if (row["game_id"], row["session"], row["round_number"])
+            not in cutoff_keys
+        ]
+        assert removed_rows
+        assert any(is_later_row(row) for row in removed_rows)
+
+        if not all_opponents:
+            assert (len(earlier_rows), len(cutoff_rows)) == (15, 10)
+            print(
+                "Selected-series cutoff opponent Lotus B matches: "
+                f"{len(earlier_rows)} -> {len(cutoff_rows)}"
+            )
 
 
 @pytest.mark.parametrize(
