@@ -5,123 +5,106 @@ sessionId: session-261211-134815-4fgg
 # Requirements
 
 ### Overview & Goals
-Close the Phase 1 review checkpoint, then implement **Phase 2: maps and coordinates**. The map cache and site geometry must support the shared `game_to_minimap(x, y, map)` behavior, named-site validation, accurate plant-site assignment, and reviewable map overlays.
+Record the fresh Phase 4.1 Junie review outcome and the timestamp-boundary note, then implement **Phase 5: Adherence Scorecard engine**. The engine turns a tactical plan into seven evidence-backed rules, scores eligible rounds as `met`, `missed`, or `not_applicable`, and reports per-rule adherence, conditional win rates, and round-level details.
 
-The builder is Junie; the Phase 1 reviewer was Claude Opus 5.5. Record the review and subsequent phase checkpoints in `docs/build-log.md`.
+The owner approved this plan before implementation. Record measured results, assumptions, self-review, and builder/reviewer information in `docs/build-log.md`.
 
 ### Scope
 **In scope**
-- Tag commit `15aab98978d59004eaf79193e44e373d74c7ec66` as `phase-1.1` and push the tag without moving the original `phase-1` tag.
-- Record the clean Claude Opus 5.5 review and `.1` follow-up-tag policy in `docs/build-log.md`.
-- Fetch Valorant API map metadata and minimap images once through an explicit script; commit the public cache in `data/maps/`.
-- Store reviewable named site-region JSON per map under `data/maps/`, consumed by the same map service used by ingest, tests, and debug rendering.
-- Implement `game_to_minimap(x, y, map)`, named-site assignment, debug PNGs, and coverage targets on maps with at least 100 plants: at least 95% containment; geometry-null rate under 2%. Report missing-position rates without gating them, and list smaller maps without failing the phase.
-- Re-run the full ingest and report whether planter-missing fallback paths occur in real data.
+- Record the fresh Phase 4.1 review result and note that `event_time_s <= outcome_time_s` is intentional because the round-winning elimination kill may share the outcome timestamp.
+- Add one cohesive offline module, `counterplay.stats.adherence`, using only the currently ingested `games`, `rounds`, `kills`, `player_events`, and `plant_snapshots` tables.
+- Instantiate seven rules for a selected series or team/map slice, score each eligible round, and return per-rule metrics plus round-level status.
+- Add synthetic unit coverage for every rule's statuses, timestamp boundaries, applicability, and empty-denominator behavior; add `requires_data` checks for Cloud9's Lotus attack slice, Cloud9 series `2843069`, and a valid Sentinels series.
+- Document exact rule definitions and missing-data behavior, run the full suite and repository safeguards, self-review against `AGENTS.md` §5 Phase 5, and publish `phase-5` without moving earlier tags.
 
 **Out of scope**
-- Phase 3 models, breakdown statistics, API, frontend, or any later phase.
-- Any GRID match data, raw plant coordinates, or processed Parquet in Git; only public map assets and reviewable map geometry belong in the committed cache.
+- FastAPI endpoint integration (Phase 6), frontend, AI notes, model retraining, new ingest fields, network access, and changes to Phase 4 stress-test matching or coordinate logic.
+- Inventing missing site/time/player evidence or committing GRID/processed data.
 
 ### Functional Requirements
-- `scripts/fetch_maps.py` is the only network-fetching workflow and stores the Valorant API response and minimap images in `data/maps/`. Ingest, tests, and CI use the committed cache and never call the network.
-- Store a reviewable site-region JSON per map under `data/maps/`; it is the single geometry source for site assignment, containment tests, and debug rendering. Document callout/site-radius rules and coordinate conventions.
-- `backend/counterplay/maps.py` exposes `game_to_minimap(x, y, map)` using the cached axis-swapped transform (`minimap_x=(game_y*xMultiplier+xScalarToAdd)*width`, `minimap_y=(game_x*yMultiplier+yScalarToAdd)*height`), plus deterministic named-region containment and assignment helpers.
-- For maps with at least 100 plants, at least 95% of positioned plants fall inside a named site region and `geometry_null_rate` (position exists, no site assigned) is below 2%; report `missing_position_rate` separately without gating it. List smaller maps without failing the phase. Remove `xfail(strict=True)` only if the geometry-null target passes.
-- Before implementation edits, diagnose Bind/Icebox nulls as no-position versus positioned-outside-regions and explain why snapshot-planter fallback has zero real rows, including time-window and player-ID matching. Position resolution order: plant-event planter position; planter position from nearest snapshot within ±5 seconds; defuser position at defuse start/event; spike location on detonation/defuse events if present; existing attacker centroid. Record source and confidence for each path. A centroid only yields a site if inside a region or within 300 game units; otherwise source is `centroid_rejected` and site is null. Report rejected-centroid counts per map.
-- Report full-ingest counts for every position source and unresolved positions. If a fallback never occurs in real data, explicitly report zero rather than manufacturing examples or weakening its rule.
-- Generate one local debug PNG per competitive map in `docs/debug/`, displaying its cached minimap, named site regions, and transformed plant locations; do not commit these GRID-derived overlays.
-- Preserve the Phase 1 data checks and safeguards; do not commit GRID events, supplements, raw plant coordinates, or processed Parquet.
-- Do not move published phase tags; post-review fixes use a `.1` tag.
+The plan expands into these seven rule objects, each evaluated only from observed fields:
+1. **Target-site plant window:** attacking rounds are eligible. No before-outcome plant is `missed`; a known site/time is `met` only when both match the plan. A plant with missing site/time or an outside-region inferred label is `not_applicable`, not guessed.
+2. **Plant before outcome:** attacking rounds are eligible; true is `met`, false is `missed`, and null is `not_applicable`.
+3. **Opening duel control:** a round is eligible only when its canonical `first_kill` event is present; `met` when the selected team gets it, otherwise `missed`. Missing canonical first-kill evidence is `not_applicable`.
+4. **Early survival:** configurable default: no more than one selected-team death at or before 20 seconds. Use timestamped `player_events` death transitions through `min(20s, round_end_s)`, including events exactly at the boundary; require a finite round end and usable death timestamps, otherwise mark `not_applicable`.
+5. **Trade discipline:** for rounds with one or more selected-team kill deaths, every such death must be traded by a teammate killing the original killer within an inclusive 3-second window, with both events at or before `round_end_s`, to be `met`; any untraded eligible death is `missed`. No qualifying deaths or incomplete required kill identity/timing/outcome is `not_applicable`.
+6. **Post-plant conversion:** attacking rounds with `planted_before_outcome=true` are eligible; an attacker win is `met`, an attacker loss is `missed`, and rounds without a qualifying plant are `not_applicable`.
+7. **Plant-time man-advantage conversion:** attacking rounds with a qualifying plant and complete 10-player snapshot are eligible only when the attackers have more alive players than defenders at the snapshot; an attacker win is `met`, a loss is `missed`, and no advantage or incomplete snapshot is `not_applicable`.
+
+For each rule, return `met_count`, `missed_count`, `not_applicable_count`, `applicable_n = met_count + missed_count`, `adherence_rate` (null when `applicable_n == 0`), win numerator/denominator and rate when met and missed, plus one status record per scored round. Filter to valid game sessions and the requested team; scope by `series_id` or by team with optional map. Use game team IDs and `rounds.attacking_team` to determine side and outcome; do not infer missing values.
 
 ### Non-Functional Requirements
-- No network access is required for ingest, tests, or debug rendering after the explicit cache-fetch step.
-- Commit only public map assets and region geometry; keep GRID data, processed outputs, and GRID-derived debug overlays out of Git. Ignore `docs/debug/*.png` and verify with the tracked-data scan.
-- Preserve the repository's explicit staging and no-history-rewrite conventions.
+- Scoring and tests remain offline and use only processed Parquet tables; no new ingest schema or network calls.
+- Keep evidence provenance visible and classify unknown/incomplete evidence as `not_applicable`; never invent values or treat missing values as successful execution.
+- Do not commit GRID files or processed Parquet. Inspect the pre-existing `.idea/counterplay.iml` and plan-file diffs and stage only intentional Phase 5 files.
 
 # Technical Design
 
 ### Current Implementation
-- `backend/counterplay/config.py:data_dir()` resolves the GRID source from `STL_DATA_DIR`; Phase 1 ingestion lives in `backend/counterplay/ingest/` and writes seven Parquet tables through `ingest/run.py`.
-- The shared `counterplay.maps` service, API cache, site-region JSON, ingest integration, cached-map tests, and local debug renderer are implemented. The current full-ingest run reports 29,031 `planter_event`, 0 `snapshot_attacker_centroid`, 295 `alive_attacker_centroid`, and 249 unresolved positions; Bind and Icebox geometry-null misses remain under investigation.
-- `backend/tests/test_ingest_site_inference.py` covers existing fallback branches synthetically, but tests must be extended for the ±5-second planter snapshot, defuser, spike location, and centroid rejection. `backend/tests/test_ingest_data.py` still has a strict xfail; its gate must become geometry-null rate, not missing-position rate.
-- The Phase 1 review is clean: Claude Opus 5.5 reported 24 passed, 1 expected failure, no committed match data or hard-coded results, and the documented Bind/Icebox null-rate miss.
+- `backend/counterplay/ingest/parse.py` defines the Phase 5 source contracts: `games` has session validity, map, teams and names; `rounds` has side, winner, plant outcome/site/region/time and terminal time; `kills` has canonical first kill, actor/team IDs and `t_s`; `player_events` has team/player, `death` transition and event time; `plant_snapshots` has team/side/alive for plant-time rosters.
+- `backend/counterplay/stats/breakdown.py` demonstrates the existing Polars-based stats style; `backend/counterplay/stats/stress_test.py` shows cohesive service functions and internal pure helpers, but has no Phase 5 scoring behavior to extend.
+- `backend/tests/conftest.py` registers `requires_data`, skips marked tests with `run ingest first` when processed tables are missing, and provides all nine ingested tables through `processed_tables`.
+- `backend/tests/test_stress_test.py` is the reference for synthetic Polars fixtures and `requires_data` real-data checks; no Phase 5 adherence module exists.
 
 ### Key Decisions
-- **Explicit local cache:** `scripts/fetch_maps.py` is the only network-fetching workflow. Commit the public API JSON and minimap images; ingestion, tests, and CI use local files only.
-- **Shared geometry source:** a backend map service loads transforms and per-map region JSON. `ingest/run.py`, containment tests, and debug rendering all consume that same geometry.
-- **Reviewable regions:** combine public API callouts with map-specific plant-position clusters to associate and calibrate named site regions. Validate on held-out series as well as the full dataset; commit only the final region geometry, never raw plant coordinates or event-derived datasets.
-- **Position evidence before geometry:** diagnose missing coordinates and snapshot lookup behavior before edits; keep the approved fallback ordering, record confidence, and never fabricate coordinates or relax the cohesion thresholds. Do not tune regions to conceal missing positions.
-- **Separated quality gates:** compute geometry-null and missing-position rates independently. Only the former gates maps with at least 100 plants; centroid rejection remains visible by map.
+- **One cohesive stats module:** add `counterplay.stats.adherence` with pure helpers for valid-round selection, each rule evaluator, aggregation, and response construction; do not create an API endpoint before Phase 6.
+- **Seven evidence-backed rules:** use the exact catalog in Requirements, sourcing only fields already emitted by `parse.py`. Defaults are plan-site/time bounds, at most one death by 20 seconds, and trade within 3 seconds; expose these as plan parameters rather than fitting them from the target test.
+- **Three-state scoring:** `not_applicable` means the rule's trigger does not apply or required evidence is absent/incomplete. It is excluded from `applicable_n`; missing evidence is never converted to a pass or fail without an explicit rule contract.
+- **Generic team perspective:** resolve the selected team from each valid game, derive attack/defense from `rounds.attacking_team`, and count round winners by team ID. Support a chosen `series_id` or a team/map slice for later-series comparison.
+- **No new ingest fields:** compute trades from `kills`, early deaths from `player_events`, and plant-time alive advantage from complete `plant_snapshots`; the scorer consumes existing tables without retraining or data mutation.
 
 ### Proposed Changes
-- Add `scripts/fetch_maps.py` to fetch the Valorant API maps response and minimap images into `data/maps/`; fail clearly on HTTP/schema errors and never invoke the script implicitly.
-- Add `backend/counterplay/maps.py` to load cached metadata and site-region JSON, normalize map names, expose `game_to_minimap(x, y, map)`, and provide deterministic region containment and assignment helpers.
-- Add one reviewable site-region JSON per map under `data/maps/site-regions/`, including named labels, geometry calibrated from API callouts and plant clusters, source/radius details, and coordinate conventions. Do not include source plant points.
-- Diagnose Bind/Icebox data first, then extend `backend/counterplay/ingest/parse.py` with the approved ordered position fallbacks and source/confidence telemetry; reject centroid-derived sites outside/over 300 units from a region. Do not tune geometry to address missing coordinates.
-- If validation proves necessary, widen only Icebox A/B and Bind B to encompass the identified nearby clusters; retain simple shapes and accept edits only if every held-out containment test still passes.
-- Update computed tests and reporting to split geometry-null from missing-position rates and report centroid rejections per map.
-- Add deterministic debug rendering to produce local, untracked `docs/debug/{map}.png` files with the cached minimap, named regions, and transformed plant locations. Ignore these GRID-derived overlays; add Pillow as a development dependency if needed.
-- Update `docs/data-format.md` with the map transform, region method, and full-data fallback counts; update `docs/build-log.md` with the review outcome and Phase 2 results.
+- Implement `build_adherence_scorecard(...)` in `backend/counterplay/stats/adherence.py`, with pure helpers for selecting valid rounds, evaluating the seven rules, and aggregating per-rule and per-round results.
+- Join the current ingested tables in memory by `(game_id, session, round_number)` and use deterministic IDs/order. Reject ambiguous team or series selections rather than returning a misleading empty scorecard.
+- Mark real-data tests with `requires_data`; test the Cloud9 Lotus attack plant-B/40–65s slice, Cloud9's series `2843069`, and a valid Sentinels series chosen from processed tables.
+- Update `docs/data-format.md` with rule thresholds, inclusivity, round eligibility, missing-evidence semantics, and denominator definitions. Update `docs/build-log.md` with the Phase 4.1 review note and Phase 5 measured results/self-review.
+
+### Data Models / Contracts
+Each generated rule has a stable `rule_id`, label, rule parameters, and evidence/source description. The scorecard returns selected team/scope metadata, `rounds_scored`, and `rules[]`; each rule includes `met_count`, `missed_count`, `not_applicable_count`, `applicable_n`, `adherence_rate`, `win_rate_when_met` and `win_rate_when_missed` (each with wins and denominator), plus `round_results[]` keyed by game/session/round with status and a concise observed reason. Rates are null when their denominator is zero. No model predictions, league comparison, or inferred player positions are part of this Phase 5 contract.
 
 ### Architecture Diagram
-The explicit fetch populates the committed public cache; the shared map service supplies transforms and site geometry to ingest, tests, and local debug rendering.
+The scorecard module consumes the existing processed tables and emits computed rule statuses and summaries; all rule-specific calculations stay testable as pure helpers.
 ```mermaid
 graph LR
-API[Valorant API] --> FETCH[scripts/fetch_maps.py]
-FETCH --> CACHE[data/maps cache]
-CACHE --> MAPS[counterplay.maps]
-MAPS --> INGEST[ingest.run]
-INGEST --> TABLES[Processed Parquet]
-MAPS --> TESTS[Offline tests]
-MAPS --> DEBUG[Local docs/debug PNGs]
+PLAN[Plan and scope] --> SCORE[stats.adherence]
+TABLES[Processed tables] --> SCORE
+SCORE --> DETAIL[Per-round statuses]
+SCORE --> SUMMARY[Rule metrics and win rates]
 ```
 
 ### File Structure
 ```
-scripts/fetch_maps.py                                  (new; explicit cache fetch)
-backend/counterplay/maps.py                            (new; cached transforms and site geometry)
-backend/counterplay/ingest/run.py                       (modify; named-site assignment and diagnostics)
-backend/tests/test_maps.py                             (new; cached transforms and regions)
-backend/tests/test_ingest_site_inference.py            (extend; shared map integration as applicable)
-backend/tests/test_ingest_data.py                      (modify; containment, null rates, fallback report)
-data/maps/valorant-api-maps.json                       (new; public source cache)
-data/maps/minimaps/*                                   (new; public minimap images)
-data/maps/site-regions/*.json                          (new; reviewable region definitions)
-docs/debug/*.png                                       (generated locally; GRID-derived, not committed)
-docs/data-format.md, docs/build-log.md                 (modify; method, review and results)
-.gitignore                                              (modify; ignore generated debug PNGs)
-backend/pyproject.toml                                 (modify if Pillow is needed)
+backend/counterplay/stats/adherence.py       (new; pure rule evaluation and aggregation)
+backend/tests/test_adherence.py               (new; synthetic rules and requires_data checks)
+docs/data-format.md                           (modify; definitions, applicability, response contract)
+docs/build-log.md                             (modify; Phase 4.1 review note and Phase 5 results/self-review)
+.junie/plans/phase0-finish-and-phase1-ingest.md (modify; this pending plan)
 ```
 
 ### Risks
-- **Callouts may not encode site boundaries directly.** Use plant clusters to associate callouts and calibrate geometry, validate on held-out series, visualize every map, and report any failure to meet coverage honestly.
-- **Map names or coordinate conventions may differ across sources.** Normalize names explicitly and test callout landmarks through `game_to_minimap` against cached image bounds.
-- **Missing positions may persist despite the ordered fallbacks.** Preserve evidence; gate only geometry-null rates for qualifying maps and report missing-position rates and rejected centroids separately.
-- **Cache artifacts could accidentally include GRID-derived content.** Keep raw plant coordinates and processed outputs out of `data/maps/`; run no-data and tracked-file scans.
+- **Inferred site labels:** `plant_site` is derived from planter-position proxies; require an in-region known label for the site rule and report outside-region labels as not applicable.
+- **Sparse or incomplete event evidence:** timestamp, team/player ID, or snapshot gaps can affect trade/survival/man-advantage applicability; fail closed to `not_applicable` and report counts rather than inventing observations.
+- **Rule definitions can overclaim:** keep 3-second trade semantics, inclusive time boundaries, death window, and advantage condition explicit in docs and tests; do not tune thresholds against Cloud9's test result.
+- **Team generality:** resolve team IDs from each game and include a Sentinels real-data check so implementation does not assume Cloud9 or a fixed series.
 
 # Testing
 
 ### Validation Approach
-- Test transforms, region loading, and site assignment using committed `data/maps/` files only; prohibit network access from ingest and tests.
-- Run a fresh full ingest against the local GRID checkout and the complete backend suite against the regenerated Parquet tables.
-- Render a debug image for every competitive map represented in the games table and inspect region/plant alignment.
-- Before publishing, run `cd backend && uv run pytest`, `sh scripts/check-no-data.sh`, the tracked-data scan, and `git diff --cached --check`.
+- Use synthetic Polars frames to test every rule's `met`, `missed`, and `not_applicable` paths, inclusive timestamp boundaries, unknown evidence, and zero applicable denominators.
+- Mark all processed-data tests `requires_data`; without Parquet they must skip with the existing `run ingest first` reason.
+- Run the full suite from `backend/`, `sh scripts/check-no-data.sh`, tracked prohibited-data scan, and whitespace checks before publication.
+- Self-review against `AGENTS.md` §5 Phase 5 for unsupported/invented fields, biased applicability, hard-coded results, silent fallbacks, untested paths, and incorrect team perspective.
 
 ### Key Scenarios
-- Before code changes, report per-map no-position and positioned-outside-region counts for Bind/Icebox, plus why the snapshot-planter path resolved zero rows (time window and player-ID matching).
-- Test all new fallback paths and centroid rejection. Nearest snapshot selection is within ±5 seconds; defuser/spike event evidence is used only when available; the attacker-centroid rule is not weakened.
-- `game_to_minimap(x, y, map)` maps every cached callout within the correct minimap bounds for every competitive map; Ascent A Site maps within 10 pixels of `(358, 146)`.
-- Computed plant containment is at least 95% per competitive map using committed site-region JSON, with a series-held-out report. Any proposed region edits for Icebox A/B or Bind B must preserve every held-out containment pass.
-- `geometry_null_rate` is below 2% for each map with at least 100 plants; `missing_position_rate` is reported but not gated. Remove the strict xfail only after geometry-null passes.
-- Full-ingest counts cover all position sources, unresolved positions, and `centroid_rejected`, by map; report zero counts explicitly if a path never occurs.
-- Existing Phase 1 tests remain green: 857 series, valid-game round integrity, Cloud9's 2 Corrode wins, NRG's 14/15 first kills, and the snapshot allowance.
-- `docs/debug/` has one overlay PNG per competitive map and no GRID events or processed data are tracked.
+- Each of the seven rule evaluators has synthetic `met`, `missed`, and `not_applicable` cases; cover site/time and death/trade boundaries, incomplete evidence, a rule with zero applicable rounds, and null-rate handling.
+- Aggregate checks verify `applicable_n == met_count + missed_count`, adherence numerator/denominator, win-rate numerators/denominators for both met and missed, and per-round status coverage.
+- `requires_data` Lotus plant rule: score Cloud9's Lotus attack rounds for plant B in the inclusive 40–65 second window; assert a computed rate `<= 0.10`, explicitly report `met_count` and `applicable_n`, and log actual measured values without asserting the prototype's exact 4/155.
+- `requires_data` full-series checks score Cloud9 in series `2843069` and a valid Sentinels series dynamically selected from processed games; verify non-empty, correctly attributed team-perspective rounds where source data exists.
 
 ### Edge Cases
-- Missing/invalid cache entries, unknown map aliases, and transforms outside minimap bounds.
-- Plants with null coordinates, near-equal site distances, or positions outside every region.
-- Missing planter snapshot positions, dispersed alive attackers, and absent alive-attacker coordinates.
-- Ingest and tests run without network access.
+- No eligible rounds, a rule with zero applicable rounds, only not-applicable rounds, ties or null winners, invalid sessions, duplicate round keys, and ambiguous team/series selection.
+- Plant absent, post-outcome or equal-to-outcome timestamps, null or outside-region site labels, exact 20-second death and exact 3-second trade boundaries, missing event times/IDs, incomplete plant snapshots, and no man advantage.
+- A live-data miss (including the Lotus `<=10%` target) is reported with computed numerator and denominator; rule logic and thresholds are not changed to force a pass.
 
 # Delivery Steps
 
@@ -229,9 +212,131 @@ Build breakdown outputs for actual and expected rounds per map, costliest rounds
 - Validate series `2843069` from Cloud9's perspective: Corrode expected wins 4.5–8.5 with actual 2; total actual 25 and expected 27–34. Explain any miss without changing tests to force a pass.
 - Commit the breakdown checkpoint separately and document the feature, model, and metric definitions.
 
-### * Step 18: Self-review, verify, and publish Phase 3
+### ✓ Step 18: Self-review, verify, and publish Phase 3
 Before tagging, reread `AGENTS.md` §5 Phase 3 and critically self-review leakage, hard-coded/tuned values, silent fallbacks, untested paths, and assumptions against the verified data. Record findings, fixes, uncertainties, every target result, and builder/reviewer model information in `docs/build-log.md`.
 - Run the full backend test suite and verify all Phase 3 targets; report any misses and their evidence honestly.
 - Run the repository's no-data and tracked-data scans plus whitespace checks; stage only intended files, commit the review/report, and push the branch.
 - Create and push `phase-3` without moving prior tags; confirm the remote tag points to the intended commit. Stop on any push failure.
 - Print a ready-to-paste independent reviewer prompt for Claude Opus 5.5 and stop before Phase 4.
+
+### ✓ Step 19: Treat post-round plants as unplanted
+Add and validate `planted_before_outcome` at ingest; post-round plants must count as unplanted for site labels, snapshots, Phase 2 containment, and in-round state examples, while remaining in the model as unplanted rounds.
+- Preserve the post-outcome exclusion and report before/after plant counts; regenerate site regions from cleaned plants with `RADIUS_SCALE=1.12` and verify byte-identical regeneration.
+- Keep the 95% held-out gate for qualifying maps, with an explicit owner-approved Ascent exception requiring at least 337/356 held-out and 97% all-data containment; document why planter-position proxies miss the circular regions and that the 1.062362 experiment was rejected without per-map hand tuning.
+- Add focused tests for the timestamp boundary and affected derived tables; commit the post-round fix, transition-row metric gate, and 1.12 refit together as directed.
+- Run the region-regeneration test and full suite; retain the transition-row-only in-round quality gate and report all-row metrics ungated.
+
+### ✓ Step 20: Make pre-round team probabilities complementary
+Generate one attacker-perspective OOF probability per round and derive each team's perspective as `p` and `1 - p`.
+- Add a test proving both team probabilities sum to one per round and expected rounds sum to rounds played; commit separately.
+
+### ✓ Step 21: Keep costliest-round swings within the in-round model
+Start each round timeline at `t=0` with the in-round 5v5 unplanted state and calculate all subsequent swings using in-round OOF probabilities only.
+- Show Cloud9's top three costliest rounds before and after (baseline: Lotus R2 0.569, Lotus R5 0.555, Corrode R11 0.549); retain existing ordering/validity checks and commit separately.
+
+### ✓ Step 22: Test pre-round OOF model quality
+Assert pre-round OOF log-loss is lower than the base-rate log-loss and report accuracy, log-loss, and calibration.
+- Commit this focused quality-test change separately.
+
+### ✓ Step 23: Add specification-named Phase 3 tests
+Provide the exact test names `test_model_quality`, `test_calibration`, `test_monotonic`, `test_breakdown_c9_nrg`, and `test_percentiles`.
+- Check monotonicity on a grid using the real trained in-round model; wrappers may reuse existing assertions. Commit separately.
+
+### ✓ Step 24: Document Phase 3 review semantics
+Record the inclusive percentile convention (including the selected team-series) and post-round-plant finding in `docs/data-format.md` and `docs/build-log.md`.
+- Commit documentation separately after the corresponding computed results are available.
+
+### ✓ Step 25: Self-review, verify, and publish Phase 3.1
+Re-read `AGENTS.md` §5 and critically review leakage, hard-coded/tuned values, silent fallbacks, untested paths, and assumptions; log findings, fixes, uncertainties, targets, and builder/reviewer model information.
+- Re-run full ingest, model generation, and the complete backend suite; stop and report if any Phase 3 target or Cloud9–NRG range fails, without tuning to recover it.
+- Run no-data, tracked-data, and whitespace safeguards; explicitly stage only intended files; push `main`, tag and push `phase-3.1` without moving `phase-3`, and confirm with `git ls-remote --tags origin`.
+- Print the independent Claude Opus 5.5 reviewer prompt and stop before Phase 4.
+
+### ✓ Step 26: Fix Phase 3.1 review findings
+The two reviewed edge cases have explicit, regression-tested behavior and the review outcome is recorded before Phase 4 work begins.
+- Inspect the pre-existing `.idea/counterplay.iml` and plan-file diffs; preserve unrelated local edits and stage only intentional changes.
+- Update `docs/build-log.md` with the fresh Phase 3.1 review verdict, verification, and both accepted non-blocking findings.
+- Update `backend/counterplay/stats/breakdown.py` so rounds with no in-round OOF observations cannot appear in costliest rankings with a synthetic zero swing; add a regression in `backend/tests/test_breakdown.py`.
+- Update `backend/counterplay/models/in_round.py` to fail closed or raise explicitly for missing/null `planted_before_outcome`; add regressions in `backend/tests/test_in_round.py`.
+- Run focused tests and commit this cleanup first as `phase-3.1: review fixes`, without moving `phase-3.1`.
+
+### ✓ Step 27: Implement plan matching and strict historical cutoff
+`counterplay.stats.stress_test` selects only eligible opponent rounds and applies a tested point-in-time cutoff.
+- Add the service's pure request validation, opponent-round matching, and chronology helpers using `games`, `rounds`, and `series` fields already emitted by ingest.
+- Match the requested map, the opponent's side opposite the plan side, named site, `planted_before_outcome`, and optional inclusive plant-time window; define no-window behavior.
+- Use comparable `games.started_at` and `series.date` values; exclude the selected series plus equal/later or ambiguous chronology, and apply the same cutoff to league candidates.
+- Treat route/utility marker points as display-only metadata and document the limitation that GRID provides event-sampled positions, not continuous paths or utility landing spots.
+- Add synthetic tests for matching boundaries, side/outcome perspective, and same-series/equal/later/unknown chronology.
+
+### ✓ Step 28: Add Wilson, league baseline, low-sample and spatial results
+The engine returns interpretable opponent and league statistics together with only observed, map-transformed positions.
+- Compute wins, `n`, win rate, and the two-sided 95% Wilson interval for the plan-side outcome.
+- Compute a league rate using the same map, side, site, time-window, and temporal eligibility criteria; preserve sample statistics and mark the league fallback when `n < 8`.
+- Enrich matched rounds with available defender positions from `plant_snapshots` and kill locations from `kills`, using `counterplay.maps.game_to_minimap` and preserving source/time provenance.
+- Add synthetic tests for the 7/16 Wilson reference, low-sample behavior, null coordinates, and transform integration.
+
+### ✓ Step 29: Validate Phase 4 targets and document semantics
+The required Lotus/NRG target, full test suite, matching contract, and Phase 4 self-review are reported without changing criteria to force a pass.
+- Add `test_wilson`, `test_lotus_nrg`, `test_low_sample_flag`, and `test_no_leakage` with data-backed tests marked `requires_data`.
+- Run Lotus B attacks against NRG defending and report measured wins, sample count, rate, interval, and league baseline; if a target misses, stop and report the evidence.
+- Update `docs/data-format.md` with matching, outcome perspective, temporal cutoff/fail-closed behavior, markers, coordinates, Wilson and fallback semantics; log asked/done/models/problems/results in `docs/build-log.md`.
+- Run full `cd backend && uv run pytest`, `sh scripts/check-no-data.sh`, tracked prohibited-data scan, and whitespace checks. Critically self-review against `AGENTS.md` §5 and list fixes and remaining uncertainties.
+
+### ✓ Step 30: Publish Phase 4 and stop for review
+The final Phase 4 commit is pushed and tagged `phase-4`, all checks are recorded, and work pauses for the independent review.
+- Explicitly stage only intended files; leave unrelated `.idea` changes untouched and do not commit GRID or processed data.
+- Create the final commit `phase-4: stress-test engine`, push `main`, create/push `phase-4`, and confirm the remote tag without moving `phase-3` or `phase-3.1`; stop if a push fails.
+- Print the ready-to-paste Claude Opus 5.5 reviewer prompt scoped to `git diff phase-3.1..phase-4`, and stop before Phase 5.
+
+### ✓ Step 31: Exclude dead plant-time defenders
+Defender-position output contains only players alive in the plant snapshot.
+- Filter `plant_snapshots` to `alive == true` in `counterplay.stats.stress_test`.
+- Add a regression test proving dead defenders are omitted while live defenders remain.
+
+### ✓ Step 32: Enrich kill locations and exclude post-round events
+Kill overlays retain side and phase provenance and exclude kills after the round outcome.
+- Add killer/victim team IDs, attacker/defender side labels, and `pre_plant`/`post_plant` phase labels compared with `plant_time_s`.
+- Exclude kills with `event_time_s > outcome_time_s` using the matched round's terminal timestamp; test labels and strict post-outcome exclusion.
+
+### ✓ Step 33: Clarify matching scope and temporal semantics
+Response caveats and data-format documentation state all sample boundaries explicitly.
+- Document that both opponent and league rates condition on `planted_before_outcome=true`, excluding failed pre-plant executes.
+- Document that `request.team` is validated but opponent history includes matches against every team, and that chronology is filtered per game using `game.started_at < selected series' earliest valid game start`.
+
+### ✓ Step 34: Strengthen the real-data leakage regression
+The selected-series test directly verifies strict cutoff behavior and proves later opponent rows were removed.
+- Assert each kept opponent and league row starts strictly before the selected series' earliest valid game start and the selected series is absent.
+- Assert a real later-row removal for series `2843069`, including the expected opponent sample reduction from 15 to 10.
+
+### ✓ Step 35: Record review fixes and publish Phase 4.1
+The focused review-fix commit is pushed and tagged `phase-4.1`, without moving `phase-4`.
+- Record Claude Opus 5.5's review and accepted fixes in `docs/build-log.md`; inspect the pre-existing `.idea/counterplay.iml` and plan changes before staging.
+- Run `cd backend && uv run pytest -q -s`, `sh scripts/check-no-data.sh`, the tracked prohibited-data scan, and whitespace checks; stage only intended Phase 4.1 files.
+- Commit `phase-4.1: review fixes`, push `main`, tag and push `phase-4.1`, and confirm the remote tag; stop on push failure and then stop for a fresh Junie review.
+
+### Owner-approved Phase 5 plan
+Phase 4.1 is published and reviewed. This plan records the required review outcome and implements the Phase 5 adherence engine.
+
+### ✓ Step 36: Record the Phase 4.1 review outcome and timestamp contract
+`docs/build-log.md` records the fresh review result and why equal event/outcome timestamps are valid.
+- Add the Junie review outcome for `927d6e0`.
+- State that `event_time_s <= outcome_time_s` remains intentional because a round-winning elimination kill may share the outcome timestamp.
+- Keep this documentation update separate from the Phase 5 implementation commit.
+
+### ✓ Step 37: Implement seven evidence-backed adherence rules
+`counterplay.stats.adherence` evaluates the seven documented rules using only current processed tables.
+- Add pure helpers for valid-round selection, rule evaluation, applicability/status reasons, and stable per-round identifiers.
+- Implement the target-site/time window, before-outcome plant, opening duel, early survival, 3-second trade, post-plant conversion, and plant-time man-advantage rules with the thresholds and missing-evidence semantics in the proposal.
+- Add synthetic tests for each rule's `met`, `missed`, and `not_applicable` paths, inclusive boundaries, and missing evidence; do not use fixed match outputs.
+
+### ✓ Step 38: Aggregate scorecards and validate team/series behavior
+The engine returns per-rule denominators, adherence and outcome rates, and drill-down records for Cloud9 and another team.
+- Compute `applicable_n`, null-on-zero adherence, wins/denominators and win rates for met and missed statuses, plus a status record for every scored round.
+- Add `requires_data` coverage for Cloud9 Lotus attack plant-B/40–65s (computed numerator and `n`, target rate ≤10%), Cloud9 series `2843069`, and a data-resolved valid Sentinels series.
+- Confirm missing processed data triggers the existing `run ingest first` skip behavior.
+
+### * Step 39: Document, self-review, and publish Phase 5
+The Phase 5 implementation, verified test results, limitations, and self-review are recorded and published as `phase-5`.
+- Update `docs/data-format.md` with rule definitions, inputs, eligibility, three-state semantics, and aggregate denominators; update `docs/build-log.md` with measured Cloud9 counts/rates, issues, and Junie model/review status.
+- Run `cd backend && uv run pytest -q -s`, `sh scripts/check-no-data.sh`, the tracked prohibited-data scan, and whitespace checks; self-review against `AGENTS.md` §5 for invented evidence, silent fallbacks, test tuning, and unmet targets.
+- Explicitly stage only intended files; commit `phase-5: adherence scorecard`, push `main`, tag/push `phase-5`, and confirm the remote tag without moving `phase-4` or `phase-4.1`. Stop on any push failure, then provide the fresh reviewer prompt and stop before Phase 6.

@@ -230,3 +230,25 @@
 - **Timestamp boundary:** `event_time_s <= outcome_time_s` is intentional. A round-winning elimination kill may share the round outcome timestamp, so equal-time kill evidence remains valid; only events strictly after the outcome are excluded.
 - **Verification and follow-up:** The reviewed Phase 4.1 suite reported 93 passing tests. This review-log update is a separate documentation checkpoint from the Phase 5 scorecard implementation.
 - **Builder/reviewer:** Phase 4.1 was built by Junie (`gpt-6-luna`) and received this fresh Junie review; the independent Claude Opus 5.5 review findings had already been recorded above.
+
+## Phase 5 — adherence scorecard engine
+
+- **Asked:** Implement the owner-approved seven-rule, evidence-backed adherence scorecard from the Phase 5 plan, keep it offline, cover synthetic statuses and timestamp boundaries, validate Cloud9 and Sentinels, and publish only after full-suite and repository safeguards.
+- **Built:** Added `counterplay.stats.adherence` with validated plan parameters, a stable seven-rule catalog, valid-session/team/scope selection, pure per-round evaluators, observed-evidence reasons, and aggregate adherence and conditional win metrics. It consumes only `games`, `rounds`, `kills`, `player_events`, and `plant_snapshots`; every rule/round output includes the stable game/session/round key and selected-team win outcome.
+- **Cloud9 Lotus target:** Across 289 Cloud9 Lotus rounds, the target-site rule computed **4 met / 150 missed / 135 not applicable**, with `applicable_n=154` and adherence **2.60%**. The 135 N/A records are 134 defense rounds plus one inferred site explicitly outside every named region; 40 attacking rounds had no pre-outcome plant, and 110 known site/time observations missed the requested B/40–65s window. The applicable denominator is therefore one below the prototype's 155-round denominator, as required by the rule's fail-closed outside-region semantics; the ≤10% target passes without tuning.
+- **Team/series checks:** Cloud9 series `2843069` produced a team-attributed scorecard for all **61** valid scored rounds. The dynamic Sentinels check resolved valid series `2748748` and scored **61** rounds for team ID `1079`; the test does not hard-code that series selection.
+- **Cloud9 series rule counts (`2843069`):**
+
+  | Rule | Met | Missed | N/A | Applicable n | Adherence |
+  |---|---:|---:|---:|---:|---:|
+  | Target site/time | 1 | 34 | 26 | 35 | 2.86% |
+  | Plant before outcome | 22 | 13 | 26 | 35 | 62.86% |
+  | Opening duel control | 24 | 37 | 0 | 61 | 39.34% |
+  | Early survival | 57 | 4 | 0 | 61 | 93.44% |
+  | Trade discipline | 3 | 57 | 1 | 60 | 5.00% |
+  | Post-plant conversion | 11 | 11 | 39 | 22 | 50.00% |
+  | Plant-time man advantage | 5 | 1 | 55 | 6 | 83.33% |
+
+- **Tests:** Synthetic tests exercise all seven rules' `met`, `missed`, and `not_applicable` paths, inclusive plant/death/trade boundaries, incomplete evidence, valid-session/team selection, empty scopes, denominator arithmetic, and null rates. The three processed-data checks are marked `requires_data`; the existing missing-data skip test verifies the `run ingest first` reason. `cd backend && uv run pytest -q -s` passed **158 tests in 60.34 seconds**.
+- **Self-review against `AGENTS.md` §5:** Seven rules (within the 6–8 requirement) use only existing table fields and explicit plan thresholds. The only live-data performance threshold is the specified computed ≤10% rate; other real-data assertions verify non-empty scopes and correct team attribution. No match result is embedded in the implementation. `not_applicable` is excluded from all applicable denominators; zero denominators return null rates. Valid sessions and team perspective are resolved from each game's team IDs; unknown rule evidence is not promoted to success. Site labels remain inferred planter-position proxies, and incomplete trades/snapshots/timestamps fail closed. No network calls, new ingest fields, processed data, or GRID files were added. The Phase 5 functional target passed; no target miss remains.
+- **Builder/reviewer:** Built by Junie (`gpt-6-luna`), consistent with the Phase 0–6 model requirement. Phase 5 is awaiting the fresh independent review after publication; no reviewer findings have been received yet.
