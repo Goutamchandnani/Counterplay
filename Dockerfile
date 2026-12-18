@@ -12,7 +12,10 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /app
 
-RUN groupadd --system counterplay \
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends gosu \
+    && rm -rf /var/lib/apt/lists/* \
+    && groupadd --system counterplay \
     && useradd --system --gid counterplay --home-dir /app --no-create-home counterplay \
     && install -d -o counterplay -g counterplay /app/data/processed /app/data/hf-cache
 
@@ -24,6 +27,8 @@ RUN pip install --no-cache-dir uv \
 ENV PATH="/app/backend/.venv/bin:${PATH}"
 
 COPY --chown=counterplay:counterplay data/maps/ /app/data/maps/
+COPY scripts/docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
+RUN chmod 0755 /usr/local/bin/docker-entrypoint.sh
 
 USER counterplay
 EXPOSE 8000 7860
@@ -31,4 +36,4 @@ EXPOSE 8000 7860
 HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 \
     CMD ["python", "-c", "import os, urllib.request; port = os.getenv('PORT') or '8000'; urllib.request.urlopen(f'http://127.0.0.1:{port}/health', timeout=2)"]
 
-CMD ["sh", "-c", "python -m counterplay.api.bootstrap_data && exec uvicorn counterplay.api.app:app --host 0.0.0.0 --port ${PORT:-8000}"]
+ENTRYPOINT ["/usr/local/bin/docker-entrypoint.sh"]

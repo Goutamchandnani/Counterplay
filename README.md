@@ -165,6 +165,8 @@ ssh deploy@BACKEND_HOST 'mkdir -p /path/to/private-volume && tar -xzf /tmp/count
 
 For managed hosts without shell access, use their private volume upload/CLI mechanism to place the same files at the same relative paths. Mount the host volume into the container at `/app/data/processed` or set `COUNTERPLAY_DATA_DIR` to another in-container mount path. Ensure the container's non-root user can read the files. Configure `COUNTERPLAY_CORS_ORIGINS`, and optionally configure the LLM variables in `.env.example` through the host's secret/environment settings. The API loads the required Parquet and OOF files once at startup; missing or unreadable files appear in `/health` and leave analytics unavailable (503). This procedure does not enable Hugging Face downloads; those are opt-in through the Docker bootstrap settings above.
 
+For Railway with the private Hugging Face bootstrap, attach a persistent volume to the `api` service at `/app/data/processed` and set `COUNTERPLAY_DATA_DIR=/app/data/processed`, `COUNTERPLAY_HF_DATASET_REPO`, and the read-only `HF_TOKEN` secret. Set Railway's `RAILWAY_RUN_UID=0`: the entrypoint uses root only to set the mounted directory owner, then drops to the `counterplay` user before downloading data or starting Uvicorn. The first boot downloads missing files; later restarts reuse the volume instead of fetching them again. Mount only the processed directory so the public map cache at `/app/data/maps` remains available. Railway volume storage may incur charges.
+
 The live-demo URL remains a placeholder above until the owner deploys and validates the service. Never put credentials or processed artifacts in Git, a Vercel build, or the Docker image.
 
 ## Roadmap

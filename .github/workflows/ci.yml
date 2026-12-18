@@ -67,7 +67,7 @@ jobs:
             docker rm --force counterplay-api-smoke >/dev/null 2>&1 || true
           }
           trap cleanup EXIT
-          docker run --detach --name counterplay-api-smoke --env PORT=7860 --publish 7860:7860 "counterplay-api:${GITHUB_SHA}"
+          docker run --detach --name counterplay-api-smoke --user 0:0 --env PORT=7860 --publish 7860:7860 "counterplay-api:${GITHUB_SHA}"
           health_ok=false
           for attempt in {1..30}; do
             if curl --silent --fail http://127.0.0.1:7860/health --output /tmp/counterplay-health.json; then
@@ -78,5 +78,6 @@ jobs:
           done
           test "$health_ok" = true
           python -c 'import json; response = json.load(open("/tmp/counterplay-health.json", encoding="utf-8")); assert response["ready"] is False, response'
+          docker exec counterplay-api-smoke python -c 'status = open("/proc/1/status", encoding="utf-8").read(); uid = next(line for line in status.splitlines() if line.startswith("Uid:")).split()[1]; assert uid != "0", f"API process is running as root (uid={uid})"'
           curl --fail --silent --show-error http://127.0.0.1:7860/maps/lotus --output /tmp/counterplay-lotus.json
           python -c 'import json; response = json.load(open("/tmp/counterplay-lotus.json", encoding="utf-8")); assert response["map_name"] == "Lotus", response'
