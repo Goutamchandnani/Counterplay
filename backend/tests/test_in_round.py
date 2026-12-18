@@ -125,6 +125,20 @@ def test_post_round_plant_stays_unplanted_without_dropping_round():
     assert diagnostics["included_rounds"] == 1
 
 
+@pytest.mark.parametrize("flag_state", ["missing", "null"])
+def test_in_round_builder_rejects_missing_or_null_planted_before_outcome(flag_state):
+    games, rounds, start_players, player_events = _round_state_inputs()
+    if flag_state == "missing":
+        rounds = rounds.drop("planted_before_outcome")
+    else:
+        rounds = rounds.with_columns(
+            pl.lit(None, dtype=pl.Boolean).alias("planted_before_outcome")
+        )
+
+    with pytest.raises(ValueError, match="planted_before_outcome"):
+        build_in_round_examples(games, rounds, start_players, player_events)
+
+
 def test_in_round_builder_rejects_unconfirmed_revival():
     games, rounds, start_players, player_events = _round_state_inputs()
     player_events = player_events.with_columns(

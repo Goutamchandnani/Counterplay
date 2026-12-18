@@ -77,13 +77,13 @@ def build_in_round_examples(
         diagnostics["scored_valid_rounds"] += 1
         end_source = round_row.get("round_end_time_source") or "missing"
         diagnostics[f"round_end_time_source_{end_source}"] += 1
+        round_key = (*game_key, round_row["round_number"])
         planted_before_outcome = round_row.get("planted_before_outcome")
         if planted_before_outcome is None:
-            planted_before_outcome = round_row["planted"]
+            raise ValueError(f"missing planted_before_outcome for round {round_key}")
         if planted_before_outcome:
             plant_source = round_row.get("plant_time_source") or "missing"
             diagnostics[f"plant_time_source_{plant_source}"] += 1
-        round_key = (*game_key, round_row["round_number"])
         for event in events_by_round.get(round_key, []):
             event_source = event.get("t_s_source") or "missing"
             diagnostics[f"player_event_time_source_{event_source}"] += 1

@@ -174,6 +174,16 @@ def test_costliest_swings_start_from_in_round_t0_not_pre_round():
     assert beta["costliest_rounds"][0]["swing_to_probability"] == pytest.approx(0.2)
 
 
+def test_round_without_in_round_oof_is_omitted_from_costliest_ranking():
+    games, rounds, kills, pre_round, in_round = _synthetic_breakdown_inputs()
+    in_round = in_round.filter(pl.col("round_number") == 1)
+
+    breakdown = build_series_breakdown("s1", "B", games, rounds, kills, pre_round, in_round)
+
+    assert [row["round_number"] for row in breakdown["costliest_rounds"]] == [1]
+    assert all(row["in_round_observations"] > 0 for row in breakdown["costliest_rounds"])
+
+
 def test_league_first_kill_population_includes_both_teams_from_every_series():
     games, rounds, kills, pre_round, in_round = _synthetic_breakdown_inputs()
 

@@ -239,6 +239,9 @@ def build_series_breakdown(
             timeline.append((float(time_s), team_probability))
             previous_time = time_s
 
+        if not state_predictions:
+            continue
+
         largest_drop = 0.0
         drop_from = timeline[0][1] if timeline else None
         drop_to = drop_from
