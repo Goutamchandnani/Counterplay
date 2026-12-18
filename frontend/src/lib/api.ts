@@ -55,6 +55,123 @@ export interface BreakdownResponse {
   costliest_rounds: CostliestRound[]
 }
 
+export interface MapMetadata {
+  map_name: string
+  uuid: string | null
+  transform: {
+    x_multiplier: number
+    y_multiplier: number
+    x_scalar_to_add: number
+    y_scalar_to_add: number
+    axes_swapped: boolean
+  }
+  site_regions: {
+    site: string
+    center_x: number
+    center_y: number
+    radius: number
+    callout_x: number
+    callout_y: number
+  }[]
+  width: number
+  height: number
+  image_url: string
+}
+
+export interface PlanMarker {
+  kind: 'route' | 'utility'
+  x: number
+  y: number
+  label?: string
+}
+
+export interface StressTestRequest {
+  map_name: string
+  team: string
+  opponent: string
+  planned_side: 'attack' | 'defense'
+  site: string
+  plant_time_window?: [number, number] | null
+  markers?: PlanMarker[]
+  selected_series_id?: string | null
+}
+
+export interface StressTestResponse {
+  notes?: string | null
+  wins: number
+  n: number
+  win_rate: number | null
+  wilson_95_ci: { lower: number | null; upper: number | null }
+  league_baseline: { wins: number; n: number; win_rate: number | null }
+  low_sample: boolean
+  fallback: {
+    source: string
+    label: string
+    win_rate: number | null
+    n: number
+  } | null
+  matched_rounds: {
+    game_id: string
+    series_id: string
+    session: number
+    round_number: number
+    plan_side_won: boolean
+    plant_time_s: number | null
+  }[]
+  defender_positions: {
+    game_id: string
+    series_id: string
+    session: number
+    round_number: number
+    player_id: string | null
+    team_id: string | null
+    alive: boolean
+    plant_time_s: number | null
+    source: string
+    game_x: number
+    game_y: number
+    minimap_x: number
+    minimap_y: number
+  }[]
+  kill_locations: {
+    game_id: string
+    series_id: string
+    session: number
+    round_number: number
+    event_id: string | null
+    occurred_at: string | null
+    time_s: number
+    player_id: string | null
+    killer_team_id: string | null
+    victim_team_id: string | null
+    killer_side: 'attacker' | 'defender' | null
+    victim_side: 'attacker' | 'defender' | null
+    position_role: 'killer' | 'victim'
+    phase: 'pre_plant' | 'post_plant' | null
+    outcome_time_s: number
+    source: string
+    game_x: number
+    game_y: number
+    minimap_x: number
+    minimap_y: number
+  }[]
+  markers: PlanMarker[]
+  plan: {
+    map: string
+    team: string
+    opponent: string
+    side: string
+    site: string
+    plant_time_window: [number, number] | null
+  }
+  metadata: {
+    matching_rule: string
+    sample_caveats: string[]
+    markers_filter_rounds: boolean
+    marker_limitation: string
+  }
+}
+
 interface ErrorBody {
   code?: unknown
   detail?: unknown
@@ -82,8 +199,8 @@ export class ApiError extends Error {
   }
 }
 
-async function request<T>(path: string, signal?: AbortSignal): Promise<T> {
-  const response = await fetch(`${API_BASE_URL}${path}`, { signal })
+async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const response = await fetch(`${API_BASE_URL}${path}`, init)
   let payload: unknown
   try {
     payload = await response.json()
@@ -102,11 +219,11 @@ async function request<T>(path: string, signal?: AbortSignal): Promise<T> {
 }
 
 export function getHealth(signal?: AbortSignal): Promise<HealthResponse> {
-  return request<HealthResponse>('/health', signal)
+  return request<HealthResponse>('/health', { signal })
 }
 
 export async function getTeams(signal?: AbortSignal): Promise<TeamSummary[]> {
-  const response = await request<{ teams: TeamSummary[] }>('/teams', signal)
+  const response = await request<{ teams: TeamSummary[] }>('/teams', { signal })
   return response.teams
 }
 
@@ -117,7 +234,7 @@ export async function getSeries(
   const query = team ? `?team=${encodeURIComponent(team)}` : ''
   const response = await request<{ series: SeriesSummary[] }>(
     `/series${query}`,
-    signal,
+    { signal },
   )
   return response.series
 }
@@ -130,8 +247,27 @@ export function getBreakdown(
   const query = new URLSearchParams({ team })
   return request<BreakdownResponse>(
     `/series/${encodeURIComponent(seriesId)}/breakdown?${query.toString()}`,
-    signal,
+    { signal },
   )
+}
+
+export function getMapMetadata(
+  mapName: string,
+  signal?: AbortSignal,
+): Promise<MapMetadata> {
+  return request<MapMetadata>(`/maps/${encodeURIComponent(mapName)}`, { signal })
+}
+
+export function postStressTest(
+  body: StressTestRequest,
+  signal?: AbortSignal,
+): Promise<StressTestResponse> {
+  return request<StressTestResponse>('/plan/stress-test', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+    signal,
+  })
 }
 
 export function getApiErrorMessage(error: unknown): string {

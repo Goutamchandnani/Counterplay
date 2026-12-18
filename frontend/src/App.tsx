@@ -1,6 +1,18 @@
+import { lazy, Suspense } from 'react'
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom'
 import { AppShell } from './components/AppShell'
-import { BreakdownPage } from './pages/BreakdownPage'
+import { LoadingState } from './components/LoadingState'
+
+const BreakdownPage = lazy(() =>
+  import('./pages/BreakdownPage').then((module) => ({
+    default: module.BreakdownPage,
+  })),
+)
+const StressTestPage = lazy(() =>
+  import('./pages/StressTestPage').then((module) => ({
+    default: module.StressTestPage,
+  })),
+)
 
 function ComingSoon({ title, description }: { title: string; description: string }) {
   return (
@@ -26,14 +38,20 @@ function App() {
     <BrowserRouter>
       <Routes>
         <Route element={<AppShell />}>
-          <Route index element={<BreakdownPage />} />
+          <Route
+            index
+            element={
+              <Suspense fallback={<LoadingState label="Loading breakdown" />}>
+                <BreakdownPage />
+              </Suspense>
+            }
+          />
           <Route
             path="stress-test"
             element={
-              <ComingSoon
-                title="Stress-test the plan."
-                description="Test a tactical adjustment against observed opponent rounds."
-              />
+              <Suspense fallback={<LoadingState label="Loading stress-test" />}>
+                <StressTestPage />
+              </Suspense>
             }
           />
           <Route
