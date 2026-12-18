@@ -18,8 +18,11 @@ def _valid_game_index(games: pl.DataFrame) -> dict[tuple[str, int], dict]:
 
 
 def _scored_rounds(
-    games: pl.DataFrame, rounds: pl.DataFrame
+    games: pl.DataFrame, rounds: pl.DataFrame, series_id: str | None = None
 ) -> tuple[dict[tuple[str, int], dict], list[tuple[dict, dict]]]:
+    if series_id is not None:
+        games = games.filter(pl.col("series_id") == series_id)
+        rounds = rounds.filter(pl.col("series_id") == series_id)
     valid_games = _valid_game_index(games)
     scored = []
     for row in rounds.to_dicts():
@@ -39,67 +42,114 @@ def team_series_first_kill_rates(
     games: pl.DataFrame, rounds: pl.DataFrame, kills: pl.DataFrame
 ) -> pl.DataFrame:
     """Compute each valid team's first-kill rounds divided by all scored rounds."""
-    valid_games, scored_round_rows = _scored_rounds(games, rounds)
-    scored_round_keys = set()
-    totals = {}
-    for round_row, game in scored_round_rows:
-        round_key = (
-            round_row["game_id"],
-            round_row["session"],
-            round_row["round_number"],
+    valid_games = games.filter(pl.col("session_valid").fill_null(False)).select(
+        "game_id",
+        "session",
+        "series_id",
+        "team_a",
+        "team_a_name",
+        "team_b",
+        "team_b_name",
+    )
+    scored_rounds = (
+        rounds.filter(pl.col("winner").is_not_null())
+        .select("game_id", "session", "round_number", "winner")
+        .join(valid_games, on=["game_id", "session"], how="inner")
+    )
+    if scored_rounds.is_empty():
+        raise ValueError("no scored rounds in valid games")
+
+    invalid_winners = scored_rounds.filter(
+        (pl.col("winner") != pl.col("team_a")).fill_null(True)
+        & (pl.col("winner") != pl.col("team_b")).fill_null(True)
+    )
+    if not invalid_winners.is_empty():
+        row = invalid_winners.select("game_id", "session").row(0)
+        raise ValueError(f"scored round winner is not a game participant: {row}")
+
+    team_rounds = pl.concat(
+        [
+            scored_rounds.select(
+                "series_id",
+                pl.col("team_a").alias("team_id"),
+                pl.col("team_a_name").alias("team_name"),
+            ),
+            scored_rounds.select(
+                "series_id",
+                pl.col("team_b").alias("team_id"),
+                pl.col("team_b_name").alias("team_name"),
+            ),
+        ],
+        how="vertical",
+    )
+    team_totals = team_rounds.group_by("series_id", "team_id").agg(
+        pl.len().alias("round_count"),
+        pl.col("team_name").first().alias("team_name"),
+    )
+    team_totals = team_totals.with_columns(
+        pl.when(pl.col("team_name").is_null() | (pl.col("team_name") == ""))
+        .then(pl.col("team_id"))
+        .otherwise(pl.col("team_name"))
+        .alias("team_name")
+    )
+
+    round_keys = ["game_id", "session", "round_number"]
+    round_participants = scored_rounds.select(
+        *round_keys, "series_id", "team_a", "team_b"
+    )
+    first_kills = (
+        kills.filter(pl.col("first_kill").fill_null(False))
+        .select(*round_keys, "killer_team_id")
+        .join(round_participants, on=round_keys, how="inner")
+    )
+    duplicate_first_kills = first_kills.group_by(*round_keys).len().filter(
+        pl.col("len") > 1
+    )
+    if not duplicate_first_kills.is_empty():
+        round_key = duplicate_first_kills.select(*round_keys).row(0)
+        raise ValueError(f"multiple canonical first kills in round {round_key}")
+
+    invalid_killers = first_kills.filter(
+        (pl.col("killer_team_id") != pl.col("team_a")).fill_null(True)
+        & (pl.col("killer_team_id") != pl.col("team_b")).fill_null(True)
+    )
+    if not invalid_killers.is_empty():
+        row = invalid_killers.select(*round_keys).row(0)
+        raise ValueError(f"first-kill team is not a game participant: {row}")
+
+    first_kill_totals = (
+        first_kills.select(
+            "series_id", pl.col("killer_team_id").alias("team_id")
         )
-        scored_round_keys.add(round_key)
-        for team_id, team_name in (
-            (game["team_a"], game["team_a_name"]),
-            (game["team_b"], game["team_b_name"]),
-        ):
-            key = (game["series_id"], team_id)
-            metric = totals.setdefault(
-                key,
-                {
-                    "series_id": game["series_id"],
-                    "team_id": team_id,
-                    "team_name": team_name or team_id,
-                    "round_count": 0,
-                    "first_kill_count": 0,
-                },
+        .group_by("series_id", "team_id")
+        .len()
+        .rename({"len": "first_kill_count"})
+    )
+    return (
+        team_totals.join(first_kill_totals, on=["series_id", "team_id"], how="left")
+        .with_columns(pl.col("first_kill_count").fill_null(0))
+        .with_columns(
+            (pl.col("first_kill_count") / pl.col("round_count")).alias(
+                "first_kill_rate"
             )
-            metric["round_count"] += 1
-
-    first_kill_rounds = set()
-    for row in kills.to_dicts():
-        if not row["first_kill"]:
-            continue
-        round_key = (row["game_id"], row["session"], row["round_number"])
-        if round_key not in scored_round_keys:
-            continue
-        if round_key in first_kill_rounds:
-            raise ValueError(f"multiple canonical first kills in round {round_key}")
-        first_kill_rounds.add(round_key)
-        game = valid_games[(row["game_id"], row["session"])]
-        killer_team_id = row["killer_team_id"]
-        if killer_team_id not in {game["team_a"], game["team_b"]}:
-            raise ValueError(f"first-kill team is not a game participant: {round_key}")
-        totals[(game["series_id"], killer_team_id)]["first_kill_count"] += 1
-
-    rows = []
-    for key in sorted(totals):
-        row = totals[key]
-        if row["round_count"] < 1:
-            raise AssertionError(f"team-series has no scored rounds: {key}")
-        rows.append(
-            {
-                **row,
-                "first_kill_rate": row["first_kill_count"] / row["round_count"],
-            }
         )
-    return pl.DataFrame(rows).sort(["series_id", "team_id"])
+        .select(
+            "series_id",
+            "team_id",
+            "team_name",
+            "round_count",
+            "first_kill_count",
+            "first_kill_rate",
+        )
+        .sort(["series_id", "team_id"])
+    )
 
 
 def _oof_index(
     predictions: pl.DataFrame,
     probability_column: str,
     key_columns: tuple[str, ...],
+    series_id: str | None = None,
 ) -> dict[tuple, dict]:
     required = {*key_columns, probability_column, "fold"}
     missing_columns = required - set(predictions.columns)
@@ -107,6 +157,11 @@ def _oof_index(
         raise ValueError(
             f"OOF predictions missing required columns: {sorted(missing_columns)}"
         )
+
+    if series_id is not None:
+        if "series_id" not in predictions.columns:
+            raise ValueError("OOF predictions missing required columns: ['series_id']")
+        predictions = predictions.filter(pl.col("series_id") == series_id)
 
     indexed = {}
     folds_by_game = defaultdict(set)
@@ -148,16 +203,18 @@ def build_series_breakdown(
     """Build a team's breakdown using only fold-held-out win probabilities."""
     if costliest_limit < 0:
         raise ValueError("costliest_limit cannot be negative")
-    valid_games, scored_round_rows = _scored_rounds(games, rounds)
+    valid_games, scored_round_rows = _scored_rounds(games, rounds, series_id)
     pre_predictions = _oof_index(
         pre_round_oof,
         "oof_probability",
         (*ROUND_KEY_COLUMNS, "team_id"),
+        series_id,
     )
     in_predictions = _oof_index(
         in_round_oof,
         "oof_probability",
         (*ROUND_KEY_COLUMNS, "time_s"),
+        series_id,
     )
     league = team_series_first_kill_rates(games, rounds, kills)
     selected_league_rows = league.filter(

@@ -199,6 +199,37 @@ def test_league_first_kill_population_includes_both_teams_from_every_series():
     assert 0 <= alpha["first_kill_rate_percentile"] <= 100
 
 
+def test_league_first_kill_rates_reject_duplicate_canonical_first_kills():
+    games, rounds, kills, _, _ = _synthetic_breakdown_inputs()
+    duplicate = kills.filter(
+        (pl.col("game_id") == "g1") & (pl.col("round_number") == 1)
+    )
+
+    with pytest.raises(ValueError, match="multiple canonical first kills"):
+        team_series_first_kill_rates(games, rounds, pl.concat([kills, duplicate]))
+
+
+def test_league_first_kill_rates_reject_nonparticipant_winners_and_killers():
+    games, rounds, kills, _, _ = _synthetic_breakdown_inputs()
+    invalid_winner = rounds.with_columns(
+        pl.when(pl.col("game_id") == "g1")
+        .then(pl.lit("outsider"))
+        .otherwise(pl.col("winner"))
+        .alias("winner")
+    )
+    invalid_killer = kills.with_columns(
+        pl.when(pl.col("game_id") == "g1")
+        .then(pl.lit("outsider"))
+        .otherwise(pl.col("killer_team_id"))
+        .alias("killer_team_id")
+    )
+
+    with pytest.raises(ValueError, match="winner is not a game participant"):
+        team_series_first_kill_rates(games, invalid_winner, kills)
+    with pytest.raises(ValueError, match="first-kill team is not a game participant"):
+        team_series_first_kill_rates(games, rounds, invalid_killer)
+
+
 def test_breakdown_rejects_non_oof_probability_inputs():
     games, rounds, kills, pre_round, in_round = _synthetic_breakdown_inputs()
 
