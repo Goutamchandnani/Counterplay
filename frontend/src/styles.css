@@ -201,6 +201,24 @@ th {
   line-height: 1.5;
 }
 
+.status-detail summary {
+  color: #b6a16c;
+  cursor: pointer;
+}
+
+.status-detail ul {
+  display: grid;
+  max-height: 120px;
+  gap: 4px;
+  margin: 6px 0 0;
+  overflow: auto;
+  padding-left: 14px;
+}
+
+.status-detail li {
+  overflow-wrap: anywhere;
+}
+
 .main-content {
   min-width: 0;
 }

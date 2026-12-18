@@ -88,13 +88,23 @@ export function AppShell() {
             {statusLabel}
           </div>
           {typeof apiStatus === 'object' && !apiStatus.ready && (
-            <p className="status-detail">
-              {apiStatus.missing_inputs.length > 0
-                ? `${apiStatus.missing_inputs.length} required input(s) missing`
-                : Object.keys(apiStatus.load_errors).length > 0
-                  ? 'One or more inputs could not be read'
-                  : 'Analytics are not ready'}
-            </p>
+            <details className="status-detail">
+              <summary>Readiness diagnostics</summary>
+              <ul>
+                {apiStatus.missing_inputs.map((input) => (
+                  <li key={`missing-${input}`}>Missing: {input}</li>
+                ))}
+                {Object.entries(apiStatus.load_errors).map(([path, detail]) => (
+                  <li key={`error-${path}`}>
+                    {path}: {detail}
+                  </li>
+                ))}
+                {apiStatus.missing_inputs.length === 0 &&
+                  Object.keys(apiStatus.load_errors).length === 0 && (
+                    <li>Processed data is not ready.</li>
+                  )}
+              </ul>
+            </details>
           )}
         </div>
       </aside>

@@ -17,6 +17,8 @@ __pycache__/
 
 # Frontend builds
 frontend/dist/
+frontend/playwright-report/
+frontend/test-results/
 
 # Local IDE state
 .DS_Store
