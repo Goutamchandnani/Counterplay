@@ -175,6 +175,7 @@ def health(request: Request) -> HealthResponse:
         processed_inputs_loaded=store.processed_inputs_loaded,
         oof_artifacts_loaded=store.oof_artifacts_loaded,
         missing_inputs=store.missing_inputs,
+        load_errors=store.load_errors,
     )
 
 

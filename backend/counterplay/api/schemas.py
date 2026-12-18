@@ -20,6 +20,7 @@ class HealthResponse(BaseModel):
     processed_inputs_loaded: bool
     oof_artifacts_loaded: bool
     missing_inputs: list[str]
+    load_errors: dict[str, str]
 
 
 class TeamSummary(BaseModel):

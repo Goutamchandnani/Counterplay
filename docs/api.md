@@ -11,7 +11,7 @@ Listing and analytics routes use the processed tables and out-of-fold prediction
 
 ## Readiness and errors
 
-`GET /health` returns `200` with `ready`, `processed_inputs_loaded`, `oof_artifacts_loaded`, and `missing_inputs`:
+`GET /health` returns `200` with `ready`, `processed_inputs_loaded`, `oof_artifacts_loaded`, `missing_inputs`, and `load_errors`. `load_errors` maps each unreadable input's relative path to its loader diagnostic; it is empty when there were no read errors.
 
 ```json
 {
@@ -19,7 +19,8 @@ Listing and analytics routes use the processed tables and out-of-fold prediction
   "ready": false,
   "processed_inputs_loaded": false,
   "oof_artifacts_loaded": false,
-  "missing_inputs": ["series.parquet", "models/pre_round_oof.parquet"]
+  "missing_inputs": ["series.parquet", "models/pre_round_oof.parquet"],
+  "load_errors": {"series.parquet": "unable to read parquet file"}
 }
 ```
 

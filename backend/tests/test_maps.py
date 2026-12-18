@@ -4,12 +4,14 @@ from pathlib import Path
 
 import pytest
 
+from counterplay import maps
 from counterplay.maps import (
     assign_centroid_site,
     assign_named_site,
     game_to_minimap,
     inside_named_site_region,
     minimap_dimensions,
+    minimap_path,
     site_regions,
     supported_maps,
 )
@@ -86,6 +88,21 @@ def test_outside_region_nearest_site_is_marked_low_confidence():
 
     assert site == "B"
     assert confidence == 0.0
+
+
+def test_minimap_path_rejects_cached_path_outside_map_directory(monkeypatch, tmp_path):
+    monkeypatch.setattr(maps, "MAPS_DIR", tmp_path / "data" / "maps")
+    monkeypatch.setattr(
+        maps,
+        "_map_data",
+        lambda _: {
+            "displayName": "Ascent",
+            "cachedMinimap": "../../outside.png",
+        },
+    )
+
+    with pytest.raises(ValueError, match="escapes the cache directory"):
+        minimap_path("Ascent")
 
 
 def test_centroid_site_assignment_accepts_region_and_300_unit_margin_only():

@@ -309,6 +309,7 @@ def test_injected_store_serves_health_teams_and_series_without_disk_reads(monkey
         "processed_inputs_loaded": True,
         "oof_artifacts_loaded": True,
         "missing_inputs": [],
+        "load_errors": {},
     }
     assert {
         team.name for team in TeamsResponse.model_validate(teams_response.json()).teams
@@ -385,6 +386,22 @@ def test_health_stays_available_and_data_routes_fail_closed_when_files_are_missi
     assert set(response.json()) == {"code", "detail"}
 
 
+def test_health_exposes_unreadable_parquet_diagnostics(tmp_path):
+    corrupt_file = tmp_path / "series.parquet"
+    corrupt_file.write_text("not a parquet file", encoding="utf-8")
+    store = load_data_store(tmp_path)
+
+    with TestClient(create_app(store)) as client:
+        health = client.get("/health")
+
+    assert health.status_code == 200
+    assert health.json()["status"] == "not_ready"
+    assert health.json()["missing_inputs"]
+    assert health.json()["load_errors"] == {
+        "series.parquet": store.load_errors["series.parquet"]
+    }
+
+
 def test_health_distinguishes_loaded_inputs_from_missing_oof_artifacts():
     store = _synthetic_store()
     store.pre_round_oof = None
@@ -395,6 +412,7 @@ def test_health_distinguishes_loaded_inputs_from_missing_oof_artifacts():
     assert health.json()["processed_inputs_loaded"] is True
     assert health.json()["oof_artifacts_loaded"] is False
     assert health.json()["missing_inputs"] == ["models/pre_round_oof.parquet"]
+    assert health.json()["load_errors"] == {}
     assert response.status_code == 503
 
 
