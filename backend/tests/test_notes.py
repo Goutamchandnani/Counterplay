@@ -37,6 +37,28 @@ def test_numeric_verifier_accepts_ratio_and_percentage_rounding_equivalence():
     assert unverified_numeric_claims("The rate was 99.9%.", STATS) == ["99.9%"]
 
 
+def test_scientific_notation_claims_are_extracted_and_verified():
+    claims = "The values were 1e6, 2.5e-3, and -3.2E+4."
+
+    assert unverified_numeric_claims(claims, {}) == ["1e6", "2.5e-3", "-3.2E+4"]
+    assert not verify_numeric_claims(claims, {})
+
+
+def test_identifier_values_are_not_numeric_evidence():
+    claim = "The team won 2843069 rounds."
+
+    assert not verify_numeric_claims(claim, {"series_id": "2843069"})
+    assert not verify_numeric_claims(claim, {"id": 2843069, "team_id": 2843069})
+    assert not verify_numeric_claims(
+        "The event happened in 2026.", {"started_at": "2026-12-18T19:31:00Z"}
+    )
+
+
+def test_integer_display_uses_half_unit_rounding_tolerance():
+    assert verify_numeric_claims("The score was 7.", {"score": 6.7})
+    assert not verify_numeric_claims("The score was 9.", {"score": 6.7})
+
+
 def test_valid_grounded_draft_passes_through_intact(monkeypatch):
     monkeypatch.setenv("COUNTERPLAY_LLM_API_KEY", "test-key")
     draft = "Cloud9 won 6 of 10 rounds. The opponent win rate was 60.8%."
@@ -96,3 +118,25 @@ def test_provider_timeout_is_bounded_and_degrades_to_omitted_notes(monkeypatch):
     assert result is None
     assert len(calls) == 1
     assert calls[0][1]["timeout"] == notes.MAX_TIMEOUT_SECONDS
+
+
+def test_live_prompt_prohibits_raw_identifiers(monkeypatch):
+    monkeypatch.setenv("COUNTERPLAY_LLM_API_KEY", "test-key")
+    requests = []
+
+    class Response:
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return {"choices": [{"message": {"content": "The rate was 60.8%."}}]}
+
+    def post(url, **kwargs):
+        requests.append(kwargs["json"])
+        return Response()
+
+    monkeypatch.setattr(notes.httpx, "post", post)
+
+    assert generate_optional_notes(STATS) == "The rate was 60.8%."
+    system_prompt = requests[0]["messages"][0]["content"]
+    assert "Do not cite raw internal IDs, UUIDs, timestamps" in system_prompt
