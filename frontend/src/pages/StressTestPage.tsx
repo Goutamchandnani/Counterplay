@@ -653,7 +653,7 @@ export function StressTestPage() {
               </div>
 
               <div className="map-legend" aria-label="Minimap legend">
-                <span><i className="legend-dot legend-defender" /> Live defender at plant</span>
+                <span><i className="legend-dot legend-defender" /> Observed alive defender at plant</span>
                 <span><i className="legend-dot legend-attacker-kill" /> Attacker kill location</span>
                 <span><i className="legend-dot legend-defender-kill" /> Defender kill location</span>
                 <span><i className="legend-dot legend-route" /> Route / utility marker</span>
