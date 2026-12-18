@@ -172,6 +172,62 @@ export interface StressTestResponse {
   }
 }
 
+export interface AdherenceRequest {
+  team: string
+  series_id?: string | null
+  map_name?: string | null
+  plan: {
+    target_site: string
+    plant_time_window: [number, number]
+    max_early_deaths?: number
+    early_survival_window_s?: number
+    trade_window_s?: number
+  }
+}
+
+export interface ConditionalWinRate {
+  wins: number
+  denominator: number
+  rate: number | null
+}
+
+export interface RuleRoundResult {
+  game_id: string
+  session: number
+  round_number: number
+  series_id: string
+  map: string | null
+  team_id: string
+  team_won: boolean
+  status: 'met' | 'missed' | 'not_applicable'
+  reason: string
+  evidence: Record<string, unknown>
+}
+
+export interface AdherenceRule {
+  rule_id: string
+  label: string
+  parameters: Record<string, unknown>
+  evidence: string
+  met_count: number
+  missed_count: number
+  not_applicable_count: number
+  applicable_n: number
+  adherence_rate: number | null
+  win_rate_when_met: ConditionalWinRate
+  win_rate_when_missed: ConditionalWinRate
+  round_results: RuleRoundResult[]
+}
+
+export interface AdherenceResponse {
+  notes?: string | null
+  team: string
+  team_ids: string[]
+  scope: { series_id: string | null; map_name: string | null }
+  rounds_scored: number
+  rules: AdherenceRule[]
+}
+
 interface ErrorBody {
   code?: unknown
   detail?: unknown
@@ -263,6 +319,18 @@ export function postStressTest(
   signal?: AbortSignal,
 ): Promise<StressTestResponse> {
   return request<StressTestResponse>('/plan/stress-test', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+    signal,
+  })
+}
+
+export function postAdherence(
+  body: AdherenceRequest,
+  signal?: AbortSignal,
+): Promise<AdherenceResponse> {
+  return request<AdherenceResponse>('/plan/adherence', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),

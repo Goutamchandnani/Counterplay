@@ -958,9 +958,330 @@ td strong {
   border: 0;
 }
 
+.adherence-form {
+  display: grid;
+  gap: 18px;
+  margin-top: 20px;
+}
+
+.form-grid-three {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.adherence-thresholds {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 12px;
+  padding-top: 16px;
+  border-top: 1px solid var(--border);
+}
+
+.scorecard-submit {
+  justify-self: start;
+  min-width: 190px;
+}
+
+.scorecard-results {
+  display: grid;
+  gap: 15px;
+}
+
+.scorecard-summary {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 18px;
+  padding: 5px 0 0;
+}
+
+.scorecard-summary h2 {
+  margin: 7px 0 0;
+  color: #edf2f7;
+  font-size: 22px;
+  font-weight: 600;
+  letter-spacing: -0.035em;
+}
+
+.rounds-scored {
+  display: grid;
+  justify-items: end;
+  gap: 2px;
+  color: #8996a7;
+  font-size: 10px;
+  white-space: nowrap;
+}
+
+.rounds-scored strong {
+  color: var(--accent);
+  font-size: 24px;
+  font-weight: 700;
+}
+
+.scope-line {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+
+.scope-line span {
+  padding: 5px 8px;
+  border: 1px solid #293545;
+  border-radius: 6px;
+  color: #9da9b7;
+  font-size: 10px;
+}
+
+.rule-list {
+  display: grid;
+  gap: 12px;
+}
+
+.rule-card {
+  display: grid;
+  gap: 15px;
+  padding: 17px 19px;
+}
+
+.rule-heading {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 18px;
+}
+
+.rule-heading .eyebrow {
+  text-transform: uppercase;
+}
+
+.rule-heading h2 {
+  margin: 5px 0 4px;
+  color: #e8edf5;
+  font-size: 16px;
+  font-weight: 600;
+}
+
+.rule-heading p {
+  max-width: 800px;
+  margin: 0;
+  color: #8996a7;
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+.rule-adherence {
+  display: grid;
+  min-width: 80px;
+  justify-items: end;
+  gap: 4px;
+  color: #7f8b9a;
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  white-space: nowrap;
+}
+
+.rule-adherence strong {
+  color: #e9f4f0;
+  font-size: 23px;
+  letter-spacing: -0.04em;
+}
+
+.rule-denominators {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 15px;
+  padding: 11px 0;
+  border-top: 1px solid rgba(42, 53, 68, 0.75);
+  border-bottom: 1px solid rgba(42, 53, 68, 0.75);
+}
+
+.applicable-count {
+  display: grid;
+  gap: 2px;
+  min-width: 95px;
+  padding-right: 14px;
+  border-right: 1px solid #2a3544;
+}
+
+.applicable-count strong {
+  color: #e9edf4;
+  font-size: 16px;
+}
+
+.applicable-count span {
+  color: #7e8a9a;
+  font-size: 9px;
+}
+
+.rule-status-count {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: #aab4c1;
+  font-size: 10px;
+  text-transform: capitalize;
+  white-space: nowrap;
+}
+
+.rule-status-count i {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.rule-status-count strong {
+  margin-left: 2px;
+  color: #d7dfe8;
+  font-size: 11px;
+}
+
+.rule-status-met {
+  color: #57d8b2;
+}
+
+.rule-status-missed {
+  color: #f18289;
+}
+
+.rule-status-not_applicable {
+  color: #dfb55f;
+}
+
+.conditional-rates {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.conditional-rate {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  align-items: center;
+  gap: 3px 12px;
+  padding: 10px 12px;
+  border: 1px solid #273343;
+  border-radius: 7px;
+  background: rgba(8, 12, 17, 0.35);
+}
+
+.conditional-rate > span {
+  color: #8d99a9;
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+}
+
+.conditional-rate strong {
+  grid-row: span 2;
+  grid-column: 2;
+  color: #e6ecf3;
+  font-size: 16px;
+}
+
+.conditional-rate small {
+  color: #748194;
+  font-size: 9px;
+}
+
+.round-drilldown {
+  border-top: 1px solid rgba(42, 53, 68, 0.72);
+  padding-top: 12px;
+}
+
+.round-drilldown > summary {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: #aeb8c6;
+  cursor: pointer;
+  font-size: 11px;
+  list-style: none;
+}
+
+.round-drilldown > summary::-webkit-details-marker {
+  display: none;
+}
+
+.round-drilldown > summary span:nth-child(2) {
+  margin-left: auto;
+  color: #788596;
+  font-size: 10px;
+}
+
+.round-drilldown[open] > summary svg {
+  transform: rotate(180deg);
+}
+
+.status-pill {
+  display: inline-flex;
+  padding: 4px 7px;
+  border-radius: 99px;
+  font-size: 9px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.status-pill-met {
+  background: rgba(64, 217, 178, 0.11);
+  color: #65d8b7;
+}
+
+.status-pill-missed {
+  background: rgba(250, 123, 123, 0.11);
+  color: #f18a90;
+}
+
+.status-pill-not_applicable {
+  background: rgba(230, 180, 92, 0.12);
+  color: #e4bd70;
+}
+
+.round-win {
+  color: #63dabb;
+}
+
+.round-loss {
+  color: #ee9297;
+}
+
+.round-reason {
+  max-width: 300px;
+  color: #99a5b4;
+  white-space: normal;
+}
+
+.evidence-details summary {
+  color: #8edbc4;
+  cursor: pointer;
+  font-size: 10px;
+}
+
+.evidence-details pre {
+  max-width: 320px;
+  max-height: 180px;
+  overflow: auto;
+  padding: 8px;
+  border: 1px solid #293545;
+  border-radius: 6px;
+  background: #0a0e14;
+  color: #aab6c4;
+  font-size: 9px;
+  white-space: pre-wrap;
+}
+
 @media (max-width: 940px) {
   .stress-layout {
     grid-template-columns: minmax(0, 1fr);
+  }
+
+  .form-grid-three {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .adherence-thresholds {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
   }
 
   .stress-result-column {
@@ -1011,6 +1332,35 @@ td strong {
 @media (max-width: 680px) {
   .form-grid-two {
     grid-template-columns: minmax(0, 1fr);
+  }
+
+  .form-grid-three,
+  .adherence-thresholds,
+  .conditional-rates {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .rule-heading {
+    align-items: flex-start;
+  }
+
+  .rule-adherence {
+    min-width: 63px;
+  }
+
+  .rule-denominators {
+    align-items: flex-start;
+  }
+
+  .applicable-count {
+    width: 100%;
+    padding: 0 0 8px;
+    border-right: 0;
+    border-bottom: 1px solid #2a3544;
+  }
+
+  .scorecard-summary {
+    align-items: flex-start;
   }
 
   .window-controls {
