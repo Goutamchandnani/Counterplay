@@ -127,6 +127,42 @@ def minimap_dimensions(map_name: str) -> tuple[int, int]:
     return width, height
 
 
+def cached_map_metadata(map_name: str) -> dict[str, Any]:
+    """Return canonical transform, named regions, and dimensions from local cache."""
+    map_data = _map_data(map_name)
+    canonical_name = map_data["displayName"]
+    regions = site_regions(canonical_name)
+    width, height = minimap_dimensions(canonical_name)
+    try:
+        transform = {
+            "x_multiplier": float(map_data["xMultiplier"]),
+            "y_multiplier": float(map_data["yMultiplier"]),
+            "x_scalar_to_add": float(map_data["xScalarToAdd"]),
+            "y_scalar_to_add": float(map_data["yScalarToAdd"]),
+            "axes_swapped": True,
+        }
+    except (KeyError, TypeError, ValueError) as exc:
+        raise ValueError(f"Map transform is incomplete for {canonical_name}") from exc
+    return {
+        "map_name": canonical_name,
+        "uuid": map_data.get("uuid"),
+        "transform": transform,
+        "site_regions": [
+            {
+                "site": region.site,
+                "center_x": region.center_x,
+                "center_y": region.center_y,
+                "radius": region.radius,
+                "callout_x": region.callout_x,
+                "callout_y": region.callout_y,
+            }
+            for region in regions
+        ],
+        "width": width,
+        "height": height,
+    }
+
+
 def game_to_minimap(x: float, y: float, map_name: str) -> tuple[float, float]:
     """Convert game-space coordinates to top-left-origin minimap pixels.
 
