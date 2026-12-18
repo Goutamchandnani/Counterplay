@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from functools import lru_cache
 import json
 import math
+import os
 from pathlib import Path
 import re
 import struct
@@ -11,7 +12,19 @@ from typing import Any
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
-MAPS_DIR = PROJECT_ROOT / "data" / "maps"
+
+
+def _configured_maps_dir() -> Path:
+    configured_dir = os.environ.get("COUNTERPLAY_MAPS_DIR")
+    maps_dir = (
+        Path(configured_dir).expanduser()
+        if configured_dir
+        else PROJECT_ROOT / "data" / "maps"
+    )
+    return maps_dir if maps_dir.is_absolute() else PROJECT_ROOT / maps_dir
+
+
+MAPS_DIR = _configured_maps_dir()
 API_MAPS_PATH = MAPS_DIR / "valorant-api-maps.json"
 SITE_REGIONS_DIR = MAPS_DIR / "site-regions"
 

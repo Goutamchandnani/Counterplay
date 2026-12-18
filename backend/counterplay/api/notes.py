@@ -15,8 +15,8 @@ from pydantic import BaseModel
 
 DEFAULT_BASE_URL = "https://api.openai.com/v1"
 DEFAULT_MODEL = "gpt-4o-mini"
-DEFAULT_TIMEOUT_SECONDS = 0.8
-MAX_TIMEOUT_SECONDS = 1.0
+DEFAULT_TIMEOUT_SECONDS = 4.0
+MAX_TIMEOUT_SECONDS = 4.0
 MAX_DRAFT_ATTEMPTS = 3
 
 _NUMBER_PATTERN = re.compile(

@@ -25,6 +25,19 @@ def _api_maps():
     return {map_data["displayName"].casefold(): map_data for map_data in payload["data"]}
 
 
+def test_maps_dir_defaults_to_repo_cache_and_supports_absolute_or_relative_override(
+    monkeypatch, tmp_path
+):
+    monkeypatch.delenv("COUNTERPLAY_MAPS_DIR", raising=False)
+    assert maps._configured_maps_dir() == maps.PROJECT_ROOT / "data" / "maps"
+
+    monkeypatch.setenv("COUNTERPLAY_MAPS_DIR", str(tmp_path / "map-cache"))
+    assert maps._configured_maps_dir() == tmp_path / "map-cache"
+
+    monkeypatch.setenv("COUNTERPLAY_MAPS_DIR", "private/maps")
+    assert maps._configured_maps_dir() == maps.PROJECT_ROOT / "private" / "maps"
+
+
 def test_every_cached_callout_transforms_inside_minimap_bounds():
     api_maps = _api_maps()
     maps = supported_maps()

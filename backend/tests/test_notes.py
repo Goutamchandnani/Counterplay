@@ -129,6 +129,11 @@ def test_provider_timeout_is_bounded_and_degrades_to_omitted_notes(monkeypatch):
     assert calls[0][1]["timeout"] == notes.MAX_TIMEOUT_SECONDS
 
 
+def test_default_provider_timeout_is_four_seconds():
+    assert notes._timeout_from_env({}) == 4.0
+    assert notes._timeout_from_env({"COUNTERPLAY_LLM_TIMEOUT_SECONDS": "30"}) == 4.0
+
+
 def test_live_prompt_prohibits_raw_identifiers(monkeypatch):
     monkeypatch.setenv("COUNTERPLAY_LLM_API_KEY", "test-key")
     requests = []

@@ -3,20 +3,29 @@ FROM python:3.12-slim
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PYTHONPATH=/app/backend \
-    COUNTERPLAY_DATA_DIR=/app/data/processed
+    COUNTERPLAY_DATA_DIR=/app/data/processed \
+    COUNTERPLAY_MAPS_DIR=/app/data/maps \
+    UV_COMPILE_BYTECODE=1 \
+    UV_LINK_MODE=copy
 
 WORKDIR /app
 
 RUN groupadd --system counterplay \
     && useradd --system --gid counterplay --home-dir /app --no-create-home counterplay
 
-COPY backend/pyproject.toml backend/pyproject.toml
+COPY backend/pyproject.toml backend/uv.lock backend/
 COPY backend/counterplay/ backend/counterplay/
-RUN pip install --no-cache-dir ./backend
+RUN pip install --no-cache-dir uv \
+    && uv sync --project backend --frozen --no-dev
+
+ENV PATH="/app/backend/.venv/bin:${PATH}"
 
 COPY --chown=counterplay:counterplay data/maps/ /app/data/maps/
 
 USER counterplay
 EXPOSE 8000
+
+HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 \
+    CMD ["python", "-c", "import os, urllib.request; urllib.request.urlopen(f\"http://127.0.0.1:{os.getenv('PORT', '8000')}/health\", timeout=2)"]
 
 CMD ["sh", "-c", "exec uvicorn counterplay.api.app:app --host 0.0.0.0 --port ${PORT:-8000}"]

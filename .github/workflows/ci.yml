@@ -52,3 +52,31 @@ jobs:
       - run: npm test
       - run: npm run lint
       - run: npm run build
+
+  docker-smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build API image
+        run: docker build --tag counterplay-api:${GITHUB_SHA} .
+      - name: Smoke-test container without processed data
+        run: |
+          set -euo pipefail
+          cleanup() {
+            docker logs counterplay-api-smoke || true
+            docker rm --force counterplay-api-smoke >/dev/null 2>&1 || true
+          }
+          trap cleanup EXIT
+          docker run --detach --name counterplay-api-smoke --publish 8000:8000 "counterplay-api:${GITHUB_SHA}"
+          health_ok=false
+          for attempt in {1..30}; do
+            if curl --silent --fail http://127.0.0.1:8000/health --output /tmp/counterplay-health.json; then
+              health_ok=true
+              break
+            fi
+            sleep 2
+          done
+          test "$health_ok" = true
+          python -c 'import json; response = json.load(open("/tmp/counterplay-health.json", encoding="utf-8")); assert response["ready"] is False, response'
+          curl --fail --silent --show-error http://127.0.0.1:8000/maps/lotus --output /tmp/counterplay-lotus.json
+          python -c 'import json; response = json.load(open("/tmp/counterplay-lotus.json", encoding="utf-8")); assert response["map_name"] == "Lotus", response'
