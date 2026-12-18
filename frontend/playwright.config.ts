@@ -1,5 +1,10 @@
 import { defineConfig, devices } from '@playwright/test'
 
+const apiPort = process.env.COUNTERPLAY_E2E_API_PORT ?? '8000'
+const webPort = process.env.COUNTERPLAY_E2E_WEB_PORT ?? '5173'
+const apiUrl = `http://127.0.0.1:${apiPort}`
+const webUrl = `http://127.0.0.1:${webPort}`
+
 export default defineConfig({
   testDir: './e2e',
   fullyParallel: false,
@@ -7,7 +12,7 @@ export default defineConfig({
   timeout: 60_000,
   expect: { timeout: 12_000 },
   use: {
-    baseURL: 'http://127.0.0.1:5173',
+    baseURL: webUrl,
     trace: 'retain-on-failure',
   },
   projects: [
@@ -19,18 +24,18 @@ export default defineConfig({
   webServer: [
     {
       command:
-        'cd ../backend && uv run uvicorn counterplay.api.app:app --host 127.0.0.1 --port 8000',
-      url: 'http://127.0.0.1:8000/health',
+        `cd ../backend && uv run uvicorn counterplay.api.app:app --host 127.0.0.1 --port ${apiPort}`,
+      url: `${apiUrl}/health`,
       reuseExistingServer: false,
       timeout: 180_000,
-      env: { COUNTERPLAY_CORS_ORIGINS: 'http://127.0.0.1:5173' },
+      env: { COUNTERPLAY_CORS_ORIGINS: webUrl },
     },
     {
-      command: 'npm run dev -- --host 127.0.0.1 --port 5173',
-      url: 'http://127.0.0.1:5173',
+      command: `npm run dev -- --host 127.0.0.1 --port ${webPort}`,
+      url: webUrl,
       reuseExistingServer: false,
       timeout: 60_000,
-      env: { VITE_API_BASE_URL: 'http://127.0.0.1:8000' },
+      env: { VITE_API_BASE_URL: apiUrl },
     },
   ],
 })

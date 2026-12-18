@@ -1,6 +1,7 @@
 """Lifespan-loaded processed tables and out-of-fold predictions."""
 
 from dataclasses import dataclass, field
+import os
 from pathlib import Path
 
 import polars as pl
@@ -63,8 +64,14 @@ class ApiDataStore:
         return missing
 
 
-def load_data_store(processed_dir: Path = PROCESSED_DATA_DIR) -> ApiDataStore:
+def load_data_store(processed_dir: Path | None = None) -> ApiDataStore:
     """Read each API input once, recording missing or unreadable files."""
+    if processed_dir is None:
+        configured_dir = os.environ.get("COUNTERPLAY_DATA_DIR")
+        processed_dir = Path(configured_dir) if configured_dir else PROCESSED_DATA_DIR
+        if not processed_dir.is_absolute():
+            processed_dir = PROJECT_ROOT / processed_dir
+
     frames: dict[str, pl.DataFrame | None] = {}
     errors = {}
     for name, filename in TABLE_FILES.items():

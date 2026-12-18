@@ -1,6 +1,8 @@
 import { expect, test, type Page } from '@playwright/test'
 
-const API_ORIGIN = 'http://127.0.0.1:8000'
+const API_ORIGIN =
+  process.env.COUNTERPLAY_E2E_API_URL ??
+  `http://127.0.0.1:${process.env.COUNTERPLAY_E2E_API_PORT ?? '8000'}`
 
 interface Team {
   team_id: string

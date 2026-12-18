@@ -9,6 +9,10 @@ uv run uvicorn counterplay.api.app:app --reload
 
 Listing and analytics routes use the processed tables and out-of-fold predictions loaded once during the application lifespan. `create_app(store=...)` accepts an in-memory `ApiDataStore` for tests and does not read processed files. The app can start without processed data; `/health` remains available and data-dependent routes return `503` until inputs are ready. Map routes read only the committed offline map cache.
 
+## Runtime data directory
+
+`COUNTERPLAY_DATA_DIR` selects the directory containing processed Parquet inputs; it defaults to `data/processed` under the repository/application root. Relative values are resolved from that root, while production deployments should use an absolute path. Mount or upload the private artifacts at this directory before starting the API; the service reads them once in its lifespan and never downloads data. The expected files are the seven table Parquets (`series`, `games`, `rounds`, `kills`, `plant_snapshots`, `player_events`, and `economy`) plus `models/pre_round_oof.parquet` and `models/in_round_oof.parquet`. Preserve the `models/` subdirectory. Missing or unreadable files are reported by `/health`; analytics endpoints return `503` until all required inputs are available. See the repository-root `README.md` for the Docker volume and secure-upload procedure.
+
 ## Readiness and errors
 
 `GET /health` returns `200` with `ready`, `processed_inputs_loaded`, `oof_artifacts_loaded`, `missing_inputs`, and `load_errors`. `load_errors` maps each unreadable input's relative path to its loader diagnostic; it is empty when there were no read errors.

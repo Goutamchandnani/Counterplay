@@ -402,6 +402,34 @@ def test_health_exposes_unreadable_parquet_diagnostics(tmp_path):
     }
 
 
+def test_data_store_uses_configured_processed_data_directory(monkeypatch, tmp_path):
+    (tmp_path / "series.parquet").write_text("not a parquet file", encoding="utf-8")
+    monkeypatch.setenv("COUNTERPLAY_DATA_DIR", str(tmp_path))
+
+    store = load_data_store()
+
+    assert "series.parquet" in store.load_errors
+    assert "games.parquet" in store.missing_inputs
+
+
+def test_relative_configured_data_directory_resolves_from_project_root(
+    monkeypatch, tmp_path
+):
+    store_module = importlib.import_module("counterplay.api.store")
+    processed_dir = tmp_path / "private-volume" / "processed"
+    processed_dir.mkdir(parents=True)
+    (processed_dir / "series.parquet").write_text(
+        "not a parquet file", encoding="utf-8"
+    )
+    monkeypatch.setattr(store_module, "PROJECT_ROOT", tmp_path)
+    monkeypatch.setenv("COUNTERPLAY_DATA_DIR", "private-volume/processed")
+
+    store = store_module.load_data_store()
+
+    assert "series.parquet" in store.load_errors
+    assert "games.parquet" in store.missing_inputs
+
+
 def test_health_distinguishes_loaded_inputs_from_missing_oof_artifacts():
     store = _synthetic_store()
     store.pre_round_oof = None
