@@ -532,9 +532,20 @@ def test_openapi_declares_typed_error_models_and_png_image_content():
     )
     image_responses = document["paths"]["/maps/{name}/image"]["get"]["responses"]
     assert "image/png" in image_responses["200"]["content"]
+    schemas = document["components"]["schemas"]
+    for model_name in (
+        "BreakdownResponse",
+        "StressTestResponse",
+        "AdherenceResponse",
+    ):
+        assert any(
+            item.get("type") == "string"
+            for item in schemas[model_name]["properties"]["notes"]["anyOf"]
+        )
 
 
-def test_synthetic_analytics_endpoints_delegate_to_typed_services():
+def test_synthetic_analytics_endpoints_delegate_to_typed_services(monkeypatch):
+    monkeypatch.delenv("COUNTERPLAY_LLM_API_KEY", raising=False)
     store = _synthetic_store()
     stress_body = {
         "map_name": "Lotus",
@@ -574,6 +585,43 @@ def test_synthetic_analytics_endpoints_delegate_to_typed_services():
     assert parsed_adherence.team_ids == ["c9-id"]
     assert parsed_adherence.rounds_scored == 2
     assert len(parsed_adherence.rules) == 7
+    assert "notes" not in breakdown.json()
+    assert "notes" not in stress.json()
+    assert "notes" not in adherence.json()
+
+
+def test_analytics_endpoints_include_generated_notes(monkeypatch):
+    api_routes = importlib.import_module("counterplay.api.routes")
+    monkeypatch.setattr(
+        api_routes, "generate_optional_notes", lambda _: "Review the computed pattern."
+    )
+    with TestClient(create_app(_synthetic_store())) as client:
+        breakdown = client.get(
+            "/series/series-c9/breakdown", params={"team": "Cloud9"}
+        )
+        stress = client.post(
+            "/plan/stress-test",
+            json={
+                "map_name": "Lotus",
+                "team": "Cloud9",
+                "opponent": "NRG",
+                "planned_side": "attack",
+                "site": "B",
+                "plant_time_window": [40, 65],
+            },
+        )
+        adherence = client.post(
+            "/plan/adherence",
+            json={
+                "team": "Cloud9",
+                "plan": {"target_site": "B", "plant_time_window": [40, 65]},
+                "series_id": "series-c9",
+            },
+        )
+
+    assert breakdown.json()["notes"] == "Review the computed pattern."
+    assert stress.json()["notes"] == "Review the computed pattern."
+    assert adherence.json()["notes"] == "Review the computed pattern."
 
 
 def test_analytics_routes_return_stable_404_400_422_and_503_errors():
@@ -706,7 +754,8 @@ def test_analytics_routes_return_503_when_store_is_not_ready(monkeypatch, tmp_pa
 
 
 @pytest.mark.requires_data
-def test_api_cloud9_demo_routes_and_warm_response_targets():
+def test_api_cloud9_demo_routes_and_warm_response_targets(monkeypatch):
+    monkeypatch.delenv("COUNTERPLAY_LLM_API_KEY", raising=False)
     store = _store_from_processed()
     stress_body = {
         "map_name": "Lotus",
@@ -751,7 +800,8 @@ def test_api_cloud9_demo_routes_and_warm_response_targets():
 
 
 @pytest.mark.requires_data
-def test_api_sentinels_generality_across_all_team_routes():
+def test_api_sentinels_generality_across_all_team_routes(monkeypatch):
+    monkeypatch.delenv("COUNTERPLAY_LLM_API_KEY", raising=False)
     store = _store_from_processed()
     valid_series = store.games.filter(
         pl.col("session_valid")

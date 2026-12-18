@@ -92,7 +92,11 @@ class CostliestRound(BaseModel):
     in_round_observations: int
 
 
-class BreakdownResponse(BaseModel):
+class AnalyticsResponse(BaseModel):
+    notes: str | None = None
+
+
+class BreakdownResponse(AnalyticsResponse):
     series_id: str
     team_id: str
     team_name: str
@@ -214,7 +218,7 @@ class StressMetadata(BaseModel):
     marker_limitation: str
 
 
-class StressTestResponse(BaseModel):
+class StressTestResponse(AnalyticsResponse):
     wins: int
     n: int
     win_rate: FiniteFloat | None
@@ -294,7 +298,7 @@ class AdherenceScope(BaseModel):
     map_name: str | None
 
 
-class AdherenceResponse(BaseModel):
+class AdherenceResponse(AnalyticsResponse):
     team: str
     team_ids: list[str]
     scope: AdherenceScope

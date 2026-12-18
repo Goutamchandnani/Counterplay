@@ -27,6 +27,7 @@ from counterplay.api.schemas import (
     TeamSummary,
     TeamsResponse,
 )
+from counterplay.api.notes import generate_optional_notes
 from counterplay.api.store import ApiDataStore
 from counterplay.stats.adherence import build_adherence_scorecard
 from counterplay.stats.breakdown import build_series_breakdown
@@ -48,6 +49,15 @@ class ApiError(Exception):
         self.status_code = status_code
         self.code = code
         self.detail = detail
+
+
+def _with_optional_notes(response: Any):
+    notes = generate_optional_notes(
+        response.model_dump(mode="json", exclude_none=True)
+    )
+    if notes is not None:
+        response.notes = notes
+    return response
 
 
 def _store_from_request(request: Request) -> ApiDataStore:
@@ -270,7 +280,9 @@ def _canonical_map_name(name: str) -> str:
 
 
 @router.get(
-    "/series/{series_id}/breakdown", response_model=BreakdownResponse
+    "/series/{series_id}/breakdown",
+    response_model=BreakdownResponse,
+    response_model_exclude_unset=True,
 )
 def series_breakdown(
     series_id: str,
@@ -305,7 +317,7 @@ def series_breakdown(
             "analytics_unavailable",
             "Breakdown could not be computed from the loaded analytics data",
         ) from exc
-    return BreakdownResponse.model_validate(result)
+    return _with_optional_notes(BreakdownResponse.model_validate(result))
 
 
 def _stress_error(exc: ValueError, store: ApiDataStore, selected_series_id: str | None):
@@ -335,7 +347,11 @@ def _stress_error(exc: ValueError, store: ApiDataStore, selected_series_id: str 
     ) from exc
 
 
-@router.post("/plan/stress-test", response_model=StressTestResponse)
+@router.post(
+    "/plan/stress-test",
+    response_model=StressTestResponse,
+    response_model_exclude_unset=True,
+)
 def stress_test(body: StressTestRequest, request: Request) -> StressTestResponse:
     store = _require_ready(request)
     markers = [marker.model_dump(exclude_none=True) for marker in body.markers]
@@ -363,7 +379,7 @@ def stress_test(body: StressTestRequest, request: Request) -> StressTestResponse
         )
     except ValueError as exc:
         _stress_error(exc, store, body.selected_series_id)
-    return StressTestResponse.model_validate(result)
+    return _with_optional_notes(StressTestResponse.model_validate(result))
 
 
 def _adherence_error(exc: ValueError) -> None:
@@ -376,7 +392,11 @@ def _adherence_error(exc: ValueError) -> None:
     raise ApiError(422, "validation_error", message) from exc
 
 
-@router.post("/plan/adherence", response_model=AdherenceResponse)
+@router.post(
+    "/plan/adherence",
+    response_model=AdherenceResponse,
+    response_model_exclude_unset=True,
+)
 def adherence(body: AdherenceRequest, request: Request) -> AdherenceResponse:
     store = _require_ready(request)
     map_name = body.map_name
@@ -410,7 +430,7 @@ def adherence(body: AdherenceRequest, request: Request) -> AdherenceResponse:
         )
     except ValueError as exc:
         _adherence_error(exc)
-    return AdherenceResponse.model_validate(result)
+    return _with_optional_notes(AdherenceResponse.model_validate(result))
 
 
 @router.get("/maps/{name}", response_model=MapResponse)

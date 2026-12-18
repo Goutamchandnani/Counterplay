@@ -101,6 +101,21 @@ Example request:
 
 `series_id` and `map_name` are optional scopes. `AdherenceResponse` contains the requested `team`, resolved `team_ids`, `scope`, and `rounds_scored`. Its seven `rules` each include `rule_id`, label/parameters/evidence, `met_count`, `missed_count`, `not_applicable_count`, `applicable_n`, nullable `adherence_rate`, `win_rate_when_met` and `win_rate_when_missed` (`{wins, denominator, rate}`), and `round_results`. Each round result carries game/session/round/series identity, map, team ID, team outcome, status, reason, and evidence for drill-down.
 
+## Optional verified AI notes
+
+Breakdown, stress-test, and adherence responses may include a `notes` string. The API sends only the computed response statistics to an OpenAI-compatible chat-completions endpoint; the prompt prohibits adding facts not present in that JSON. If no API key is configured, or the provider fails, times out, or cannot produce a fully verified note, the analytics response still succeeds and omits `notes`.
+
+Configure the provider with these environment variables:
+
+| Variable | Required | Default / behavior |
+|---|---|---|
+| `COUNTERPLAY_LLM_API_KEY` | Yes, to enable notes | Unset or blank disables note generation and all provider calls. |
+| `COUNTERPLAY_LLM_BASE_URL` | No | `https://api.openai.com/v1`; set this to the OpenAI-compatible API root. The API appends `/chat/completions`. |
+| `COUNTERPLAY_LLM_MODEL` | No | `gpt-4o-mini`. |
+| `COUNTERPLAY_LLM_TIMEOUT_SECONDS` | No | `0.8` seconds per provider request; values above `1.0` are capped at `1.0`. Invalid/non-positive values use the default. |
+
+Digit-form numeric tokens and common spelled-out cardinal numbers are checked against numeric values in that response's computed statistics. Decimal values use ordinary half-unit rounding at the displayed precision. Percent claims may match ratio-like fields scaled by 100: for example, `0.6078` supports `60.8%` or `61%`, but not `62%`. If a draft contains unsupported numbers, it is retried at most twice after the initial draft; after the final attempt, sentences containing unsupported numbers are removed. A provider timeout/failure is not retried and immediately degrades to omitted notes. The default timeout is intentionally short to limit API latency.
+
 ### `GET /maps/{name}` and `GET /maps/{name}/image`
 
 The metadata response model is `{map_name, uuid, transform, site_regions, width, height, image_url}`. `transform` contains the four cached API coefficients plus `axes_swapped`; each site region contains its name, circle center/radius, and callout anchor. The image route returns the committed PNG cache as `image/png`. Both routes are offline; image paths are resolved only through `counterplay.maps.minimap_path`, which rejects paths outside `data/maps/`.
