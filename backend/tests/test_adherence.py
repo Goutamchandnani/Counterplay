@@ -123,6 +123,7 @@ def test_plan_catalog_has_seven_stable_evidence_backed_rules():
         ({"plant_site": None}, "not_applicable"),
         ({"plant_time_s": None}, "not_applicable"),
         ({"plant_site_in_region": False}, "not_applicable"),
+        ({"plant_site_in_region": None}, "not_applicable"),
         ({"plant_site_source": "nearest_outside_region"}, "not_applicable"),
         ({"attacking_team": OPPONENT}, "not_applicable"),
     ],

@@ -332,7 +332,7 @@ def _evaluate_target_site(
     if not isinstance(site, str) or not site.strip() or plant_time is None:
         return _not_applicable("plant site or timestamp is unavailable")
     if (
-        round_row.get("plant_site_in_region") is False
+        round_row.get("plant_site_in_region") is not True
         or round_row.get("plant_site_source") == "nearest_outside_region"
     ):
         return _not_applicable("inferred plant site lies outside every named region")
