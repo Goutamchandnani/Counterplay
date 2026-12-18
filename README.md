@@ -1,3 +1,13 @@
+---
+title: Counterplay
+emoji: 🎯
+colorFrom: blue
+colorTo: purple
+sdk: docker
+app_port: 7860
+pinned: false
+---
+
 # Counterplay
 
 Counterplay is a VALORANT tactical-scouting workbench for coaches. It closes the loop from **why a series was lost → whether a plan is supported by history → whether the team executed it**. It was built for the Cloud9 x JetBrains “Sky’s The Limit” 2026 hackathon.
@@ -81,7 +91,28 @@ JetBrains Air hosted the supervised, phase-by-phase build and independent review
 
 ### Frontend on Vercel
 
-Create a Vercel project with **Root Directory** `frontend/`, framework preset Vite, build command `npm run build`, and output directory `dist`. `frontend/vercel.json` supplies the SPA fallback rewrite. Set `VITE_API_BASE_URL` in the Vercel project's environment variables to the deployed backend origin (no trailing slash); Vite embeds this value at build time. Set the backend's `COUNTERPLAY_CORS_ORIGINS` to the exact Vercel production origin (and any approved preview origins).
+Create a Vercel project using its free Hobby tier where eligible, with **Root Directory** `frontend/`, framework preset Vite, build command `npm run build`, and output directory `dist`. `frontend/vercel.json` supplies the SPA fallback rewrite. Set `VITE_API_BASE_URL` in the Vercel project's environment variables to the deployed backend origin (no trailing slash); Vite embeds this value at build time. Set the backend's `COUNTERPLAY_CORS_ORIGINS` to the exact Vercel production origin (and any approved preview origins).
+
+### Backend on Hugging Face Spaces
+
+The repository README metadata selects the Docker SDK and `app_port: 7860`. Create a Docker Space on the free CPU tier where available, then publish this repository's root Docker build context to the Space (including `Dockerfile`, `backend/`, and `data/maps/`; do not include `data/processed/`). Set the Space variable `PORT=7860` to match `app_port`. The Docker command honors this variable and defaults to port `8000` for local containers and other hosts. The container remains non-root; `/app/data/processed` and the Hugging Face cache are writable by its runtime user.
+
+Keep the processed artifacts in a **private Hugging Face Dataset**, separate from the Space repository:
+
+1. Create a private Dataset repo, for example `YOUR_ACCOUNT/counterplay-processed`.
+2. On the machine with the local ingest output, authenticate with `hf auth login` (or set `HF_TOKEN` in the shell to a write-enabled token), then upload the nine API-required Parquet files in one command:
+
+   ```sh
+   uv sync --project backend
+   COUNTERPLAY_HF_DATASET_REPO=YOUR_ACCOUNT/counterplay-processed \
+     uv run --project backend python scripts/upload_processed_hf.py
+   ```
+
+   The command requires all seven table files and both `models/` OOF files, creates a private Dataset if needed, refuses an existing public Dataset, and uploads only those required files. The repository code, GRID source, unrelated local files, and HF credentials are not uploaded. The upload is approximately the size of the local processed dataset (about 162 MB in the verified setup).
+3. In the Space settings, add `COUNTERPLAY_HF_DATASET_REPO=YOUR_ACCOUNT/counterplay-processed` as a variable and add `HF_TOKEN` as a **secret** with read access to that private Dataset. Do not copy the token into repository files.
+4. On container startup, the bootstrap checks `COUNTERPLAY_DATA_DIR` (default `/app/data/processed`). It does nothing if no Dataset repo is configured, and downloads only missing required Parquets when the repo variable is set. If all nine files are already present, no download occurs. `/health` reports readiness after the normal API loader reads the files.
+
+The Space and Vercel frontend are separate deploys. Set Vercel's `VITE_API_BASE_URL` to the Space's public API URL and set `COUNTERPLAY_CORS_ORIGINS` in the Space to the exact Vercel origin. Free-tier quotas, sleeping/cold starts, storage, and provider terms can change; confirm current limits and keep private-dataset access restricted.
 
 ### Backend Docker image
 
@@ -132,7 +163,7 @@ scp /secure-upload-path/counterplay-processed.tgz deploy@BACKEND_HOST:/tmp/
 ssh deploy@BACKEND_HOST 'mkdir -p /path/to/private-volume && tar -xzf /tmp/counterplay-processed.tgz -C /path/to/private-volume && rm /tmp/counterplay-processed.tgz'
 ```
 
-For managed hosts without shell access, use their private volume upload/CLI mechanism to place the same files at the same relative paths. Mount the host volume into the container at `/app/data/processed` or set `COUNTERPLAY_DATA_DIR` to another in-container mount path. Ensure the container's non-root user can read the files. Configure `COUNTERPLAY_CORS_ORIGINS`, and optionally configure the LLM variables in `.env.example` through the host's secret/environment settings. The API loads the required Parquet and OOF files once at startup; missing or unreadable files appear in `/health` and leave analytics unavailable (503). No artifact download is performed by the image or application.
+For managed hosts without shell access, use their private volume upload/CLI mechanism to place the same files at the same relative paths. Mount the host volume into the container at `/app/data/processed` or set `COUNTERPLAY_DATA_DIR` to another in-container mount path. Ensure the container's non-root user can read the files. Configure `COUNTERPLAY_CORS_ORIGINS`, and optionally configure the LLM variables in `.env.example` through the host's secret/environment settings. The API loads the required Parquet and OOF files once at startup; missing or unreadable files appear in `/health` and leave analytics unavailable (503). This procedure does not enable Hugging Face downloads; those are opt-in through the Docker bootstrap settings above.
 
 The live-demo URL remains a placeholder above until the owner deploys and validates the service. Never put credentials or processed artifacts in Git, a Vercel build, or the Docker image.
 

@@ -5,13 +5,16 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONPATH=/app/backend \
     COUNTERPLAY_DATA_DIR=/app/data/processed \
     COUNTERPLAY_MAPS_DIR=/app/data/maps \
+    HF_HOME=/app/data/hf-cache \
+    HF_HUB_CACHE=/app/data/hf-cache/hub \
     UV_COMPILE_BYTECODE=1 \
     UV_LINK_MODE=copy
 
 WORKDIR /app
 
 RUN groupadd --system counterplay \
-    && useradd --system --gid counterplay --home-dir /app --no-create-home counterplay
+    && useradd --system --gid counterplay --home-dir /app --no-create-home counterplay \
+    && install -d -o counterplay -g counterplay /app/data/processed /app/data/hf-cache
 
 COPY backend/pyproject.toml backend/uv.lock backend/
 COPY backend/counterplay/ backend/counterplay/
@@ -23,9 +26,9 @@ ENV PATH="/app/backend/.venv/bin:${PATH}"
 COPY --chown=counterplay:counterplay data/maps/ /app/data/maps/
 
 USER counterplay
-EXPOSE 8000
+EXPOSE 8000 7860
 
 HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 \
-    CMD ["python", "-c", "import os, urllib.request; urllib.request.urlopen(f\"http://127.0.0.1:{os.getenv('PORT', '8000')}/health\", timeout=2)"]
+    CMD ["python", "-c", "import os, urllib.request; port = os.getenv('PORT') or '8000'; urllib.request.urlopen(f'http://127.0.0.1:{port}/health', timeout=2)"]
 
-CMD ["sh", "-c", "exec uvicorn counterplay.api.app:app --host 0.0.0.0 --port ${PORT:-8000}"]
+CMD ["sh", "-c", "python -m counterplay.api.bootstrap_data && exec uvicorn counterplay.api.app:app --host 0.0.0.0 --port ${PORT:-8000}"]

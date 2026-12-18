@@ -24,6 +24,14 @@ OOF_FILES = {
 }
 
 
+def configured_data_dir() -> Path:
+    configured_dir = os.environ.get("COUNTERPLAY_DATA_DIR")
+    processed_dir = (
+        Path(configured_dir).expanduser() if configured_dir else PROCESSED_DATA_DIR
+    )
+    return processed_dir if processed_dir.is_absolute() else PROJECT_ROOT / processed_dir
+
+
 @dataclass
 class ApiDataStore:
     series: pl.DataFrame | None = None
@@ -67,10 +75,7 @@ class ApiDataStore:
 def load_data_store(processed_dir: Path | None = None) -> ApiDataStore:
     """Read each API input once, recording missing or unreadable files."""
     if processed_dir is None:
-        configured_dir = os.environ.get("COUNTERPLAY_DATA_DIR")
-        processed_dir = Path(configured_dir) if configured_dir else PROCESSED_DATA_DIR
-        if not processed_dir.is_absolute():
-            processed_dir = PROJECT_ROOT / processed_dir
+        processed_dir = configured_data_dir()
 
     frames: dict[str, pl.DataFrame | None] = {}
     errors = {}
