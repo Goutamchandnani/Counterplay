@@ -253,4 +253,36 @@ describe('Adherence Scorecard page', () => {
     const firstRound = within(firstRule as HTMLElement).getAllByRole('row')[1]
     expect(within(firstRound).queryByText('View')).not.toBeInTheDocument()
   })
+
+  it('formats trade-death evidence with player labels, rounded seconds, and trade status', async () => {
+    const scorecard = makeScorecard()
+    const tradeRule = scorecard.rules.find((rule) => rule.rule_id === 'trade_discipline')
+    expect(tradeRule).toBeDefined()
+    tradeRule!.round_results[0].evidence = {
+      deaths: [
+        { player_id: '2343', death_time_s: 42.14, traded: false },
+        { player_id: '987', player_name: 'Jett', death_time_s: 10.06, traded: true },
+      ],
+    }
+    mockPostAdherence.mockResolvedValue(scorecard)
+
+    const user = userEvent.setup()
+    render(<AdherencePage />)
+    await user.click(await screen.findByRole('button', { name: 'Score adherence' }))
+
+    const tradeArticle = (await screen.findByText('Evidence rule 5')).closest('article')
+    expect(tradeArticle).not.toBeNull()
+    await user.click(within(tradeArticle as HTMLElement).getByText('Round-by-round evidence'))
+    await user.click(within(tradeArticle as HTMLElement).getAllByText('View')[0])
+
+    const evidenceDetails = within(tradeArticle as HTMLElement).getAllByRole('list', {
+      name: 'Round evidence details',
+    })[0]
+    expect(
+      within(evidenceDetails).getByText(
+        'Player 2343 · 42.1s · Untraded; Jett · 10.1s · Traded',
+      ),
+    ).toBeInTheDocument()
+    expect(within(evidenceDetails).queryByText(/player id:/i)).not.toBeInTheDocument()
+  })
 })

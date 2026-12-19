@@ -87,6 +87,45 @@ function formatEvidenceValue(value: unknown): string | null {
   return null
 }
 
+function formatDeaths(value: unknown): string | null {
+  if (!Array.isArray(value)) return null
+
+  const formatted = value
+    .map((death: unknown) => {
+      if (!death || typeof death !== 'object' || Array.isArray(death)) return null
+
+      const record = death as Record<string, unknown>
+      const name = [record.player_name, record.name].find(
+        (candidate): candidate is string =>
+          typeof candidate === 'string' && candidate.trim().length > 0,
+      )
+      const playerId = record.player_id ?? record.victim_id
+      const player = name?.trim() ?? (playerId != null ? `Player ${String(playerId)}` : null)
+      const deathTime =
+        typeof record.death_time_s === 'number' && Number.isFinite(record.death_time_s)
+          ? `${record.death_time_s.toFixed(1)}s`
+          : null
+      const tradeStatus =
+        typeof record.traded === 'boolean'
+          ? record.traded
+            ? 'Traded'
+            : 'Untraded'
+          : null
+
+      const details = [player, deathTime, tradeStatus].filter(
+        (detail): detail is string => detail !== null,
+      )
+      return details.length ? details.join(' · ') : null
+    })
+    .filter((entry): entry is string => entry !== null)
+
+  return formatted.length ? formatted.join('; ') : null
+}
+
+function formatEvidenceEntry(key: string, value: unknown): string | null {
+  return key === 'deaths' ? formatDeaths(value) : formatEvidenceValue(value)
+}
+
 function evidenceLabel(key: string): string {
   return key
     .split('_')
@@ -105,7 +144,7 @@ function roundEvidenceEntries(
   ]
   const evidence = Object.entries(round.evidence).map(([key, value]) => ({
     label: evidenceLabel(key),
-    value: formatEvidenceValue(value),
+    value: formatEvidenceEntry(key, value),
   }))
   return [...context, ...evidence].filter(
     (entry): entry is { label: string; value: string } => entry.value !== null,
@@ -113,7 +152,9 @@ function roundEvidenceEntries(
 }
 
 function hasEvidenceValues(round: RuleRoundResult): boolean {
-  return Object.values(round.evidence).some((value) => formatEvidenceValue(value) !== null)
+  return Object.entries(round.evidence).some(
+    ([key, value]) => formatEvidenceEntry(key, value) !== null,
+  )
 }
 
 function ConditionalRate({

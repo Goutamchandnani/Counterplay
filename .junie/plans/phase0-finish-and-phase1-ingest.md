@@ -5,106 +5,114 @@ sessionId: session-261211-134815-4fgg
 # Requirements
 
 ### Overview & Goals
-Record the fresh Phase 4.1 Junie review outcome and the timestamp-boundary note, then implement **Phase 5: Adherence Scorecard engine**. The engine turns a tactical plan into seven evidence-backed rules, scores eligible rounds as `met`, `missed`, or `not_applicable`, and reports per-rule adherence, conditional win rates, and round-level details.
+Record the clean Phase 5 Junie review, close its null-region fail-closed edge case in a separate cleanup commit, then implement **Phase 6: FastAPI backend**. The API exposes the existing breakdown, stress-test, adherence, team/series, health, and cached-map capabilities through typed Pydantic v2 contracts, with warm requests backed by a shared loaded data store.
 
-The owner approved this plan before implementation. Record measured results, assumptions, self-review, and builder/reviewer information in `docs/build-log.md`.
+This is a proposal only; implementation remains pending the owner's approval. Keep the existing Phase 5 commit/tag unchanged and record builder, reviewer, measurements, self-review, and any limitations in `docs/build-log.md`.
 
 ### Scope
 **In scope**
-- Record the fresh Phase 4.1 review result and note that `event_time_s <= outcome_time_s` is intentional because the round-winning elimination kill may share the outcome timestamp.
-- Add one cohesive offline module, `counterplay.stats.adherence`, using only the currently ingested `games`, `rounds`, `kills`, `player_events`, and `plant_snapshots` tables.
-- Instantiate seven rules for a selected series or team/map slice, score each eligible round, and return per-rule metrics plus round-level status.
-- Add synthetic unit coverage for every rule's statuses, timestamp boundaries, applicability, and empty-denominator behavior; add `requires_data` checks for Cloud9's Lotus attack slice, Cloud9 series `2843069`, and a valid Sentinels series.
-- Document exact rule definitions and missing-data behavior, run the full suite and repository safeguards, self-review against `AGENTS.md` §5 Phase 5, and publish `phase-5` without moving earlier tags.
+- Record the clean Phase 5 review and fix the null `plant_site_in_region` fail-closed edge case before Phase 6, in its own cleanup commit.
+- Build the FastAPI backend in `backend/counterplay/api/`: typed Pydantic v2 contracts, app factory, shared lifespan-loaded store, CORS, all requested routes, and stable HTTP error mapping.
+- Reuse the Phase 3–5 stats services and the existing offline map cache; serve map PNGs only through the guarded cache helper.
+- Add synthetic `TestClient`/schema coverage and `requires_data` tests for real-data routes, the 1.5-second warm timing targets, and Sentinels generality.
+- Document the API contract, log Phase 6, self-review against `AGENTS.md` §5, and publish `phase-6` without moving `phase-5`.
 
 **Out of scope**
-- FastAPI endpoint integration (Phase 6), frontend, AI notes, model retraining, new ingest fields, network access, and changes to Phase 4 stress-test matching or coordinate logic.
-- Inventing missing site/time/player evidence or committing GRID/processed data.
+- Frontend, AI notes, deployment, retraining or changing Phase 3–5 analytics semantics, new ingest fields, network fetching, and committing GRID, processed data, or model prediction caches.
 
 ### Functional Requirements
-The plan expands into these seven rule objects, each evaluated only from observed fields:
-1. **Target-site plant window:** attacking rounds are eligible. No before-outcome plant is `missed`; a known site/time is `met` only when both match the plan. A plant with missing site/time or an outside-region inferred label is `not_applicable`, not guessed.
-2. **Plant before outcome:** attacking rounds are eligible; true is `met`, false is `missed`, and null is `not_applicable`.
-3. **Opening duel control:** a round is eligible only when its canonical `first_kill` event is present; `met` when the selected team gets it, otherwise `missed`. Missing canonical first-kill evidence is `not_applicable`.
-4. **Early survival:** configurable default: no more than one selected-team death at or before 20 seconds. Use timestamped `player_events` death transitions through `min(20s, round_end_s)`, including events exactly at the boundary; require a finite round end and usable death timestamps, otherwise mark `not_applicable`.
-5. **Trade discipline:** for rounds with one or more selected-team kill deaths, every such death must be traded by a teammate killing the original killer within an inclusive 3-second window, with both events at or before `round_end_s`, to be `met`; any untraded eligible death is `missed`. No qualifying deaths or incomplete required kill identity/timing/outcome is `not_applicable`.
-6. **Post-plant conversion:** attacking rounds with `planted_before_outcome=true` are eligible; an attacker win is `met`, an attacker loss is `missed`, and rounds without a qualifying plant are `not_applicable`.
-7. **Plant-time man-advantage conversion:** attacking rounds with a qualifying plant and complete 10-player snapshot are eligible only when the attackers have more alive players than defenders at the snapshot; an attacker win is `met`, a loss is `missed`, and no advantage or incomplete snapshot is `not_applicable`.
-
-For each rule, return `met_count`, `missed_count`, `not_applicable_count`, `applicable_n = met_count + missed_count`, `adherence_rate` (null when `applicable_n == 0`), win numerator/denominator and rate when met and missed, plus one status record per scored round. Filter to valid game sessions and the requested team; scope by `series_id` or by team with optional map. Use game team IDs and `rounds.attacking_team` to determine side and outcome; do not infer missing values.
+- `GET /health` reports whether processed inputs and both OOF artifacts are loaded; the app remains importable and health remains available when data is missing.
+- `GET /teams` lists unique IDs/names; `GET /series?team=` lists series dates, opponent and maps, optionally filtered by team ID or name.
+- `GET /series/{id}/breakdown?team=` delegates to Phase 3 breakdown with the preloaded tables and OOF predictions.
+- `POST /plan/stress-test` delegates to Phase 4 validation/engine, preserving selected-series cutoff and display-only markers; `POST /plan/adherence` delegates to Phase 5 scorecard.
+- `GET /maps/{name}` returns cached metadata, transform, site regions, dimensions and image URL; `GET /maps/{name}/image` serves the cached PNG without network access or client-supplied paths.
+- Invalid request schemas/windows return 422, unknown teams/series/maps return 404, invalid cross-field selections return 400, and unavailable processed inputs return 503 with a stable error body.
+- Warm breakdown for Cloud9 series `2843069` and a representative stress test each respond under 1.5 seconds; Sentinels works across listing and all team-dependent analytics routes.
 
 ### Non-Functional Requirements
-- Scoring and tests remain offline and use only processed Parquet tables; no new ingest schema or network calls.
-- Keep evidence provenance visible and classify unknown/incomplete evidence as `not_applicable`; never invent values or treat missing values as successful execution.
-- Do not commit GRID files or processed Parquet. Inspect the pre-existing `.idea/counterplay.iml` and plan-file diffs and stage only intentional Phase 5 files.
+- Load processed Parquet and OOF frames once per application lifespan; do not retrain models or repeatedly read files per request.
+- `create_app(store=None)` accepts an injected in-memory store without disk reads, enabling synthetic tests with no `data/processed/` directory.
+- Keep routes thin, analytics semantics in existing services, response models explicit, map serving offline and path-safe, and all GRID/processed/prediction data untracked.
 
 # Technical Design
 
 ### Current Implementation
-- `backend/counterplay/ingest/parse.py` defines the Phase 5 source contracts: `games` has session validity, map, teams and names; `rounds` has side, winner, plant outcome/site/region/time and terminal time; `kills` has canonical first kill, actor/team IDs and `t_s`; `player_events` has team/player, `death` transition and event time; `plant_snapshots` has team/side/alive for plant-time rosters.
-- `backend/counterplay/stats/breakdown.py` demonstrates the existing Polars-based stats style; `backend/counterplay/stats/stress_test.py` shows cohesive service functions and internal pure helpers, but has no Phase 5 scoring behavior to extend.
-- `backend/tests/conftest.py` registers `requires_data`, skips marked tests with `run ingest first` when processed tables are missing, and provides all nine ingested tables through `processed_tables`.
-- `backend/tests/test_stress_test.py` is the reference for synthetic Polars fixtures and `requires_data` real-data checks; no Phase 5 adherence module exists.
+- `backend/counterplay/api/__init__.py` currently contains only the package docstring; no application, router, schemas or store exists.
+- `backend/pyproject.toml` already declares FastAPI, Pydantic v2, `httpx` and `uvicorn`.
+- `backend/counterplay/stats/breakdown.py:build_series_breakdown` consumes games, rounds, kills, pre-round OOF and in-round OOF frames. OOF files are written under `data/processed/models/` by `models/pre_round.py` and `models/in_round.py`.
+- `backend/counterplay/stats/stress_test.py` exposes `validate_request` and `run_stress_test`; `stats/adherence.py` exposes `build_adherence_scorecard`; these existing services accept Polars frames and return computed Python structures.
+- `backend/counterplay/maps.py` provides offline supported maps, regions, coordinate conversion and guarded `minimap_path`; map metadata is loaded from its local cache, but transform fields currently have no public response helper. `backend/tests/conftest.py` provides `requires_data` skipping with the message `run ingest first`.
 
 ### Key Decisions
-- **One cohesive stats module:** add `counterplay.stats.adherence` with pure helpers for valid-round selection, each rule evaluator, aggregation, and response construction; do not create an API endpoint before Phase 6.
-- **Seven evidence-backed rules:** use the exact catalog in Requirements, sourcing only fields already emitted by `parse.py`. Defaults are plan-site/time bounds, at most one death by 20 seconds, and trade within 3 seconds; expose these as plan parameters rather than fitting them from the target test.
-- **Three-state scoring:** `not_applicable` means the rule's trigger does not apply or required evidence is absent/incomplete. It is excluded from `applicable_n`; missing evidence is never converted to a pass or fail without an explicit rule contract.
-- **Generic team perspective:** resolve the selected team from each valid game, derive attack/defense from `rounds.attacking_team`, and count round winners by team ID. Support a chosen `series_id` or a team/map slice for later-series comparison.
-- **No new ingest fields:** compute trades from `kills`, early deaths from `player_events`, and plant-time alive advantage from complete `plant_snapshots`; the scorer consumes existing tables without retraining or data mutation.
+- **Lifespan data store:** use `create_app(store=None)` and a typed store in `app.state`; injected test stores bypass disk access. Normal startup loads required processed tables and OOF files once, while missing files leave readiness false rather than crashing app construction.
+- **Thin API adapter:** isolate Pydantic/HTTP concerns in `counterplay.api`; delegate breakdown, matching/statistics and adherence scoring to their existing modules without duplicating logic.
+- **Explicit status mapping:** 422 for schema/window validation, 404 for unknown team/series/map, 400 for invalid domain combinations, and 503 when processed data is unavailable.
+- **Offline map assets:** use `counterplay.maps` for cache metadata, transforms and image paths; do not fetch data on requests or accept arbitrary filesystem paths.
+- **CORS:** parse comma-separated origins from `COUNTERPLAY_CORS_ORIGINS`, default to `http://localhost:5173`, and avoid wildcard credentials.
 
 ### Proposed Changes
-- Implement `build_adherence_scorecard(...)` in `backend/counterplay/stats/adherence.py`, with pure helpers for selecting valid rounds, evaluating the seven rules, and aggregating per-rule and per-round results.
-- Join the current ingested tables in memory by `(game_id, session, round_number)` and use deterministic IDs/order. Reject ambiguous team or series selections rather than returning a misleading empty scorecard.
-- Mark real-data tests with `requires_data`; test the Cloud9 Lotus attack plant-B/40–65s slice, Cloud9's series `2843069`, and a valid Sentinels series chosen from processed tables.
-- Update `docs/data-format.md` with rule thresholds, inclusivity, round eligibility, missing-evidence semantics, and denominator definitions. Update `docs/build-log.md` with the Phase 4.1 review note and Phase 5 measured results/self-review.
+- Add the app factory, lifespan, store, Pydantic schemas and route modules under `backend/counterplay/api/`; load the route-required table/OOF set once and report missing inputs.
+- Expose a public cached-metadata helper from `backend/counterplay/maps.py` so map responses can return canonical transform values alongside regions and image details.
+- Build `/health`, `/teams`, `/series`, both map routes, then analytics routes that call existing services; centralize team resolution and exception-to-status mapping.
+- Use dependency-injected in-memory stores for synthetic tests and `requires_data` for real-data checks; do not retrain or read per request.
+- Add `docs/api.md` with OpenAPI-facing schemas/examples, status codes, readiness and `COUNTERPLAY_CORS_ORIGINS`; update `docs/build-log.md` with Phase 5 cleanup and Phase 6 results/self-review.
 
 ### Data Models / Contracts
-Each generated rule has a stable `rule_id`, label, rule parameters, and evidence/source description. The scorecard returns selected team/scope metadata, `rounds_scored`, and `rules[]`; each rule includes `met_count`, `missed_count`, `not_applicable_count`, `applicable_n`, `adherence_rate`, `win_rate_when_met` and `win_rate_when_missed` (each with wins and denominator), plus `round_results[]` keyed by game/session/round with status and a concise observed reason. Rates are null when their denominator is zero. No model predictions, league comparison, or inferred player positions are part of this Phase 5 contract.
+- `ApiDataStore` holds Polars frames for `series`, `games`, `rounds`, `kills`, `plant_snapshots`, `player_events`, `economy`, `pre_round_oof` and `in_round_oof`, plus readiness/missing-input diagnostics.
+- Stress-test request mirrors `StressTestRequest`; adherence request carries team, plan site/time window and series or map scope. Breakdown has a `series_id` path and `team` query. Responses use explicit Pydantic v2 models that preserve nullable service values, counts, confidence/fallback metadata, rule denominators and observed-coordinate provenance.
+- Health includes readiness; map response includes canonical name, transform, regions, image dimensions and image URL. Error body is stable (`code` and `detail`); statuses follow the requirements contract.
 
 ### Architecture Diagram
-The scorecard module consumes the existing processed tables and emits computed rule statuses and summaries; all rule-specific calculations stay testable as pure helpers.
+A shared lifespan-owned store supplies typed routes; handlers delegate to the existing stats and map services and return validated schemas.
 ```mermaid
 graph LR
-PLAN[Plan and scope] --> SCORE[stats.adherence]
-TABLES[Processed tables] --> SCORE
-SCORE --> DETAIL[Per-round statuses]
-SCORE --> SUMMARY[Rule metrics and win rates]
+LIFE[FastAPI lifespan] --> STORE[app state data store]
+FILES[Processed and OOF Parquet] --> STORE
+CLIENT[HTTP client] --> ROUTES[Typed API routes]
+STORE --> ROUTES
+ROUTES --> STATS[Phase 3 to 5 services]
+ROUTES --> MAPS[Offline map cache]
+STATS --> RESP[Pydantic responses]
+MAPS --> RESP
 ```
 
 ### File Structure
 ```
-backend/counterplay/stats/adherence.py       (new; pure rule evaluation and aggregation)
-backend/tests/test_adherence.py               (new; synthetic rules and requires_data checks)
-docs/data-format.md                           (modify; definitions, applicability, response contract)
-docs/build-log.md                             (modify; Phase 4.1 review note and Phase 5 results/self-review)
-.junie/plans/phase0-finish-and-phase1-ingest.md (modify; this pending plan)
+backend/counterplay/api/{app,schemas,routes,store}.py (new; app factory, lifecycle, models, handlers)
+backend/counterplay/maps.py                            (modify; public cached metadata/transform response helper)
+backend/counterplay/stats/adherence.py                 (modify; null region fails closed)
+backend/tests/test_api.py and focused API tests        (new; injected synthetic and requires_data cases)
+backend/tests/test_adherence.py                        (modify; null region regression)
+docs/api.md                                            (new; frontend-facing endpoint/OpenAPI contract)
+docs/build-log.md                                      (modify; review, cleanup, Phase 6 results)
+.junie/plans/phase0-finish-and-phase1-ingest.md        (modify; current proposal and delivery state)
 ```
 
 ### Risks
-- **Inferred site labels:** `plant_site` is derived from planter-position proxies; require an in-region known label for the site rule and report outside-region labels as not applicable.
-- **Sparse or incomplete event evidence:** timestamp, team/player ID, or snapshot gaps can affect trade/survival/man-advantage applicability; fail closed to `not_applicable` and report counts rather than inventing observations.
-- **Rule definitions can overclaim:** keep 3-second trade semantics, inclusive time boundaries, death window, and advantage condition explicit in docs and tests; do not tune thresholds against Cloud9's test result.
-- **Team generality:** resolve team IDs from each game and include a Sentinels real-data check so implementation does not assume Cloud9 or a fixed series.
+- **Missing/incomplete production data:** keep the app and health route available, but mark it not ready and return 503 from data-dependent routes instead of partial or empty analytics.
+- **Service/response drift:** explicitly model optional fields and test real service results through response validation, avoiding accidental coercion or response failures.
+- **Team ambiguity and domain errors:** resolve by valid game IDs/names and fail explicitly rather than choosing an arbitrary match.
+- **Performance and asset safety:** measure warmed requests separately from load time and only serve image paths returned by `minimap_path`.
 
 # Testing
 
 ### Validation Approach
-- Use synthetic Polars frames to test every rule's `met`, `missed`, and `not_applicable` paths, inclusive timestamp boundaries, unknown evidence, and zero applicable denominators.
-- Mark all processed-data tests `requires_data`; without Parquet they must skip with the existing `run ingest first` reason.
-- Run the full suite from `backend/`, `sh scripts/check-no-data.sh`, tracked prohibited-data scan, and whitespace checks before publication.
-- Self-review against `AGENTS.md` §5 Phase 5 for unsupported/invented fields, biased applicability, hard-coded results, silent fallbacks, untested paths, and incorrect team perspective.
+- Use injected synthetic stores and FastAPI `TestClient` to validate routes, Pydantic v2 contracts, readiness, and stable errors without `data/processed/`.
+- Mark real-data tests with `requires_data`; when Parquet or OOF inputs are missing, preserve the existing `run ingest first` skip behavior.
+- Run the complete backend suite, no-data guard, tracked prohibited-data scan, and whitespace checks before publication.
+- Self-review against `AGENTS.md` §5 Phase 6 for route coverage, response-time targets, CORS, error/readiness behavior, team generality, data leakage, and accidental data inclusion.
 
 ### Key Scenarios
-- Each of the seven rule evaluators has synthetic `met`, `missed`, and `not_applicable` cases; cover site/time and death/trade boundaries, incomplete evidence, a rule with zero applicable rounds, and null-rate handling.
-- Aggregate checks verify `applicable_n == met_count + missed_count`, adherence numerator/denominator, win-rate numerators/denominators for both met and missed, and per-round status coverage.
-- `requires_data` Lotus plant rule: score Cloud9's Lotus attack rounds for plant B in the inclusive 40–65 second window; assert a computed rate `<= 0.10`, explicitly report `met_count` and `applicable_n`, and log actual measured values without asserting the prototype's exact 4/155.
-- `requires_data` full-series checks score Cloud9 in series `2843069` and a valid Sentinels series dynamically selected from processed games; verify non-empty, correctly attributed team-perspective rounds where source data exists.
+- Exercise every route, including not-ready health, filtered/unfiltered series, breakdown, stress-test with cutoff/markers, adherence, map metadata, and cached PNG image delivery.
+- Validate successful and invalid request models; check 400 for invalid domain combinations, 404 for unknown team/series/map, 422 for malformed bodies/windows, and 503 when processed data is unavailable.
+- Verify map/image routes use committed offline cache and reject paths outside `data/maps/`; synthetic tests must not read local files or use network access.
+- `requires_data` checks cover Cloud9 series `2843069`, a dynamic Sentinels series across series/breakdown/stress-test/adherence, and warmed breakdown/stress-test requests each under 1.5 seconds.
 
 ### Edge Cases
-- No eligible rounds, a rule with zero applicable rounds, only not-applicable rounds, ties or null winners, invalid sessions, duplicate round keys, and ambiguous team/series selection.
-- Plant absent, post-outcome or equal-to-outcome timestamps, null or outside-region site labels, exact 20-second death and exact 3-second trade boundaries, missing event times/IDs, incomplete plant snapshots, and no man advantage.
-- A live-data miss (including the Lotus `<=10%` target) is reported with computed numerator and denominator; rule logic and thresholds are not changed to force a pass.
+- Missing individual Parquet/OOF files, empty or malformed frames, app startup without data, and injected store startup without disk reads.
+- Team name versus ID, unknown/ambiguous team, team not in requested series, unknown map/site, invalid/inverted/non-finite windows, and optional scope combinations.
+- Nullable analytics fields and response model compatibility; case/punctuation variants in map names; missing cached image; image-path traversal attempts.
+- Measure only warm requests after app state is populated; report timings and do not count cold-load time toward the 1.5-second target.
 
 # Delivery Steps
 
@@ -335,8 +343,171 @@ The engine returns per-rule denominators, adherence and outcome rates, and drill
 - Add `requires_data` coverage for Cloud9 Lotus attack plant-B/40–65s (computed numerator and `n`, target rate ≤10%), Cloud9 series `2843069`, and a data-resolved valid Sentinels series.
 - Confirm missing processed data triggers the existing `run ingest first` skip behavior.
 
-### * Step 39: Document, self-review, and publish Phase 5
+### ✓ Step 39: Document, self-review, and publish Phase 5
 The Phase 5 implementation, verified test results, limitations, and self-review are recorded and published as `phase-5`.
 - Update `docs/data-format.md` with rule definitions, inputs, eligibility, three-state semantics, and aggregate denominators; update `docs/build-log.md` with measured Cloud9 counts/rates, issues, and Junie model/review status.
 - Run `cd backend && uv run pytest -q -s`, `sh scripts/check-no-data.sh`, the tracked prohibited-data scan, and whitespace checks; self-review against `AGENTS.md` §5 for invented evidence, silent fallbacks, test tuning, and unmet targets.
 - Explicitly stage only intended files; commit `phase-5: adherence scorecard`, push `main`, tag/push `phase-5`, and confirm the remote tag without moving `phase-4` or `phase-4.1`. Stop on any push failure, then provide the fresh reviewer prompt and stop before Phase 6.
+
+### ✓ Step 40: Close the Phase 5 review item in a separate cleanup commit
+The reviewed target-site rule fails closed for both false and missing region-membership evidence, with the fresh review recorded.
+- Update `backend/counterplay/stats/adherence.py` so `plant_site_in_region is not True` returns `not_applicable` for the target-site rule, matching `docs/data-format.md`.
+- Add a regression for `plant_site_in_region=None` in `backend/tests/test_adherence.py` and run the focused test.
+- Record Junie’s fresh Phase 5 review outcome in `docs/build-log.md`; commit this cleanup separately before Phase 6 implementation, without moving `phase-5`.
+
+### ✓ Step 41: Build the FastAPI app factory, shared store, and non-analytics routes
+The API can run without local processed data, report readiness, and serve typed listing and cached-map routes from injected or lifespan-loaded state.
+- Add `create_app(store=None)` and a lifespan-managed `ApiDataStore` in `backend/counterplay/api/`; production startup loads the required processed tables and OOF predictions once, while an injected store bypasses disk reads.
+- Add Pydantic v2 schemas, configurable CORS (Vite origin default), `/health`, `/teams`, `/series`, `/maps/{name}`, and `/maps/{name}/image`.
+- Return not-ready health and clear 503 responses from data-dependent routes when processed inputs/OOF files are unavailable; test these paths and every route with synthetic injected frames.
+- Resolve map assets only via `counterplay.maps` cached metadata and `minimap_path`; validate response schemas, CORS configuration, path safety, and 400/404/422/503 contracts.
+
+### ✓ Step 42: Connect analytics routes to the existing Phase 3–5 services
+Breakdown, stress-test, and adherence endpoints return typed results for Cloud9 and other teams using warm shared data.
+- Add `/series/{id}/breakdown`, `/plan/stress-test`, and `/plan/adherence` routes delegating to `build_series_breakdown`, `validate_request`/`run_stress_test`, and `build_adherence_scorecard`.
+- Supply exactly each service’s required preloaded frames, including both OOF prediction frames for breakdown and series chronology for stress-test; preserve selected-series cutoff and display-only markers.
+- Map unknown resources to 404 and invalid request/domain combinations to 400 or 422 as specified; validate successful and failing response bodies.
+- Add `requires_data` tests for Cloud9 demo output, dynamic Sentinels coverage across all four team-dependent routes, and warmed breakdown/stress-test responses each under 1.5 seconds; keep synthetic route/schema tests data-independent.
+
+### ✓ Step 43: Document, self-review, and publish Phase 6
+The API contract, Phase 5 cleanup, full validation and critical self-review are recorded; Phase 6 is pushed/tagged and ready for independent review.
+- Add `docs/api.md` with endpoint methods/paths, request and response schemas, query/body examples, status codes, readiness behavior, CORS configuration and local OpenAPI URL; update `docs/build-log.md` with review/cleanup and Phase 6 results, limitations, and builder/reviewer model status.
+- Run `cd backend && uv run pytest -q -s`, `sh scripts/check-no-data.sh`, tracked prohibited-data scan, and whitespace checks; self-review against every `AGENTS.md` §5 Phase 6 target and report any miss rather than tuning behavior.
+- Explicitly stage only intended files; commit Phase 6 as `phase-6: api`, push `main`, create/push `phase-6`, and confirm the remote tag. Stop if a push fails; preserve `phase-5` and print the fresh Junie reviewer prompt scoped to `git diff phase-5..phase-6`.
+
+### ✓ Step 44: Fix the Phase 6 review findings
+The Phase 6 review is recorded, health exposes unreadable-input diagnostics, and the map-cache containment guard has direct adversarial coverage in a separate pushed cleanup commit; the `phase-6` tag remains unchanged.
+- Record the clean Junie review of `71fa9086` and both accepted low-severity findings in `docs/build-log.md`.
+- Add `load_errors` to `/health` readiness diagnostics and its typed schema/documentation; cover healthy, missing-input, and load-error responses.
+- Add a direct `minimap_path()` test that supplies a known-map cache entry whose resolved image path escapes `data/maps/`, and assert the containment guard rejects it.
+- Run focused tests and repository data/whitespace safeguards; explicitly stage only intended files, commit `phase-6: review fixes`, push `main`, and confirm `phase-6` did not move.
+
+### ✓ Step 45: Prepare the Phase 8 plan on `ai-notes` and stop for approval
+Branch `ai-notes` is based on the published review-fix `main`, and the Phase 8 plan was prepared and approved before implementation.
+- Create `ai-notes` from the updated `main` only after Step 44 is committed and pushed.
+- Proposed implementation: add a plain function-chain notes module that accepts JSON-serialized outputs from the Phase 3 breakdown, Phase 4 stress-test, or Phase 5 adherence service, drafts concise tactical notes, and validates every numeric claim against those exact computed inputs with documented display-rounding tolerance.
+- Retry a rejected draft at most twice after the initial attempt; after the final attempt, remove each sentence containing an unverified number and never substitute fabricated notes. Keep the LLM client injectable for deterministic tests and load credentials/configuration only from environment variables.
+- Add optional notes to only the three analytics response contracts. When no LLM key is configured—or note generation fails—omit the notes field without failing the analytics request; non-analytics endpoints remain unchanged.
+- Add fake-LLM tests proving a made-up value triggers retry and is eventually removed, valid stats-grounded notes pass intact, and no-key breakdown/stress-test/adherence requests succeed with notes omitted.
+- Document configuration and response behavior in `docs/api.md`; record Phase 8 builder/reviewer models, results, limitations, and self-review in `docs/build-log.md`. Run `cd backend && uv run pytest -q -s`, `sh scripts/check-no-data.sh`, tracked prohibited-data scan, and whitespace checks; self-review against every `AGENTS.md` §5 Phase 8 requirement. Keep all GRID/processed/prediction data untracked.
+- After owner approval and successful validation, publish Phase 8 as a separate checkpoint on `ai-notes` with an explicit commit, push, and `phase-8` tag; preserve all earlier tags and stop on publication failure.
+- Stop after presenting the plan and wait for explicit owner approval before any Phase 8 code changes.
+
+### ✓ Step 46: Implement, verify, and publish Phase 8
+Verified AI notes are optional, numerically grounded, timeout-bounded, tested, documented, and published on `ai-notes` as `phase-8`.
+- Add an injectable plain-function-chain note generator for Phase 3–5 analytics, with up to two retries and sentence-level removal for unsupported numeric claims; handle decimal ratios and equivalent percentages using documented rounding tolerance, with strict fabricated-number regressions.
+- Add a short timeout to live provider calls and make missing credentials/provider failures omit notes without failing analytics requests; preserve the Phase 6 warm response timing limits.
+- Add optional notes only to breakdown, stress-test, and adherence response models; test valid grounded notes, fabricated claims/retries/removal, no-key omission, provider timeout/failure, and endpoint behavior.
+- Document exact environment variables, numeric verification and rounding behavior, timeout, and optional response semantics in `docs/api.md`; record Phase 8 results, model/reviewer status, limitations, and self-review in `docs/build-log.md`.
+- Run the full backend suite, no-data guard, tracked prohibited-data scan, and whitespace checks; self-review against `AGENTS.md` §5 Phase 8. Explicitly stage only intended files, commit Phase 8, push `ai-notes`, create/push `phase-8`, confirm the remote tag, preserve all earlier tags, and stop for fresh Junie review.
+
+### ✓ Step 47: Fix Phase 8 numeric-verification review findings
+The three accepted verifier findings are covered by focused regressions and published as `phase-8.1`, without moving `phase-8`.
+- Extend numeric extraction to recognize scientific notation, exclude identifier/string values from numeric evidence, and apply half-unit rounding tolerance to integer-form claims; do not allow identifier values to validate arbitrary prose.
+- Add focused tests for unsupported scientific notation, numeric-looking `series_id` prose, and rounded integer display claims; document the exact tolerance rule and add the Phase 8 review outcome to `docs/build-log.md`.
+- Clarify that the `<1.5s` warm timing gate covers the deterministic/no-key API path, while live provider latency is bounded by the configured timeout but depends on the external provider.
+- Run `cd backend && uv run pytest -q -s`, `sh scripts/check-no-data.sh`, the tracked prohibited-data scan, and whitespace checks; self-review the verifier for identifier leakage and unsupported numeric formats.
+- Explicitly stage only intended files; commit `phase-8.1: review fixes`, push `ai-notes`, create/push `phase-8.1`, confirm the remote tag, and preserve `phase-8` unchanged before stopping for fresh Junie review.
+
+### ✓ Step 48: Fix the Phase 8.1 numeric-token edge case and merge `ai-notes`
+The numeric verifier recognizes leading-dot decimals and trailing-dot scientific notation, the review fix is documented and published on `ai-notes`, and the branch is merged into `main` without moving Phase 8 tags.
+- Update the numeric-claim regex in `backend/counterplay/api/notes.py`; add regressions for `.5`, `.5e3`, and `1.e3`.
+- Record the fresh Phase 8.1 review and accepted fix in `docs/build-log.md`.
+- Run focused notes/API tests, `sh scripts/check-no-data.sh`, and whitespace checks; explicitly stage intended files and commit on `ai-notes`.
+- Push `ai-notes`, merge it into `main`, and push `main`; preserve `phase-8` and `phase-8.1` tags.
+
+### ✓ Step 49: Prepare the Phase 7 frontend plan and stop for approval
+The Phase 7 plan is grounded in `AGENTS.md` §5 and `docs/api.md`; no frontend implementation begins before owner approval.
+- **Baseline and branch:** `frontend/` is currently the Vite React/TypeScript scaffold with no API client, visualization libraries, or test setup. After approval, create/use branch `frontend` from updated `main` and keep implementation changes inside `frontend/` until the planned PR merge.
+- **Shared shell and API client:** add a readable 1080p dark esports shell with navigation and reusable loading/error/empty states. Use a typed client configured by `VITE_API_BASE_URL` (local default `http://localhost:8000`), read `/health`, call documented endpoints, display `{code, detail}` errors, and show `missing_inputs`/`load_errors` when readiness is false or analytics returns `503`.
+- **Series Breakdown page:** populate team and series selectors from `GET /teams` and `GET /series?team=...`; choose Cloud9 when present and series `2843069` only when it is in that team's returned list, otherwise fall back to an available series. Fetch `GET /series/{id}/breakdown?team=...`; show per-map expected/actual rounds, costliest rounds, first-kill rate/percentile, and render `notes` only when present. Keep the same flow valid for any team, including Sentinels.
+- **Plan Stress-Test page:** populate team/opponent from `/teams`, maps from listed series, and sites plus the cached minimap from `GET /maps/{name}` and `/maps/{name}/image`. Provide side/site/optional timing/cutoff controls and Konva route/utility drawing; use minimap-image coordinates for display-only markers and label that they do not filter rounds. Render returned defender/kill `minimap_x`/`minimap_y` overlays and an observed-position heat layer, plus wins/n, Wilson interval, league comparison, low-sample/fallback callout, and optional notes.
+- **Adherence Scorecard page:** select team, plan parameters, series, and optional map scope; submit the documented `POST /plan/adherence` body. Display all seven rules, adherence and met/missed win rates with their denominators, all three statuses including `not_applicable`, round evidence/drill-down, and optional notes.
+- **Dependencies and checkpoints:** add only the UI/test dependencies needed for the specified React stack (Konva, Recharts, Tailwind/shadcn-style components, Vitest/component testing, and Playwright). Make a tested checkpoint commit per page; add Vitest coverage for reusable components and one Playwright real-API flow per page (load → select team → see computed results). Finish with `npm run build` free of TypeScript/build errors, the full frontend tests, and Phase 7 results/self-review in `docs/build-log.md`; publish the frontend branch and merge through a PR per repo workflow.
+- Never commit GRID/processed data, embed computed Cloud9/NRG results, or show fabricated positions. No frontend code is to be written until explicit owner approval.
+
+### ✓ Step 50: Build the shared frontend foundation and Series Breakdown
+The first Phase 7 page uses typed live API data, selects valid team/series defaults, and is committed with focused component coverage.
+- Create or use branch `frontend` from the updated `main`; keep application changes in `frontend/`.
+- Add the shared typed API client, API base URL configuration, navigation/shell, dark responsive styling, and reusable loading/error/not-ready states.
+- Implement Series Breakdown selectors, conditional Cloud9/`2843069` defaults, actual-versus-expected map chart, costliest rounds, first-kill rate/percentile, and optional notes.
+- Add Vitest coverage for the shared API/UI behavior and the breakdown page; build and commit this page checkpoint before Step 51.
+
+### ✓ Step 51: Implement the Plan Stress-Test page
+The page submits only documented plan inputs and visualizes observed API coordinates and sample statistics.
+- Add map/team/opponent/side/site/window/cutoff controls, Konva minimap drawing, clearly labelled display-only markers, and API-backed defender/kill overlays and heat layer.
+- Show wins/n, Wilson interval, league baseline, low-sample/fallback state, and optional notes; add focused Vitest coverage and commit the page checkpoint.
+
+### ✓ Step 52: Implement the Adherence Scorecard page
+The page exposes the API's seven rule results, three-state denominators, and drill-down evidence for any listed team.
+- Add team/plan/series selectors and the documented adherence request; render adherence and met/missed win rates with denominators, all round statuses, evidence drill-down, and optional notes.
+- Add focused Vitest coverage and commit the page checkpoint.
+
+### ✓ Step 53: Verify and publish Phase 7
+All three pages work against the live API, the frontend test/build gates pass, and the branch is reviewed/merged per repository workflow.
+- Add one Playwright real-API flow per page (load → select team → see computed results); run the complete Vitest and Playwright suites and `npm run build` with no TypeScript/build errors.
+- Exercise backend readiness/503 and normal loading/error paths; verify no GRID/processed data or hard-coded match results are included.
+- Record Phase 7 results, self-review, limitations, and builder/reviewer details in `docs/build-log.md`; explicitly stage intended files, push `frontend`, open/merge the PR, and publish the Phase 7 checkpoint without moving earlier tags.
+- Stop after publication for the independent review.
+
+### ✓ Step 54: Prepare the Phase 9 plan and stop for approval
+Phase 9 scope and validation were documented and approved; implementation is authorized on `main` for the repo-side deliverables only.
+- **Approved hosting:** Frontend on Vercel with `frontend/` as the root and SPA rewrites; backend as a portable Docker image suitable for Render, Railway, or Fly.io.
+- **Approved artifact handling:** Never commit GRID, processed Parquet, or OOF artifacts or bake them into the image. Load processed tables and both OOF files at runtime from a mount/configurable `COUNTERPLAY_DATA_DIR`, defaulting to `data/processed`; document upload/mount steps without assuming a cloud-storage provider.
+- **CI:** Add `.github/workflows/ci.yml` to run backend `uv run pytest` (including clean `requires_data` skips without `data/processed/`), `sh scripts/check-no-data.sh`, and the tracked `.zst/.jsonl/.parquet/.duckdb` scan, plus frontend `npm ci`, `npm test`, `npm run lint`, and `npm run build`.
+- **Submission documentation:** Finalize `README.md` with the problem, features, local run instructions, GRID data/license note, JetBrains Air/Junie workflow, methodology summary, deployment instructions with a live-demo URL placeholder, and roadmap. Add `docs/methodology.md` covering map geometry/transforms, grouped OOF pre-round and monotonic in-round models, Wilson intervals and strict historical cutoffs, seven three-state adherence rules, and verified AI notes. Confirm the root `LICENSE` is MIT; do not replace it if already correct.
+- **Validation and release boundary:** Run backend and frontend suites including E2E, the data/whitespace safeguards, CI-equivalent commands, and Docker build validation if Docker is available. Self-review against `AGENTS.md` §5 Phase 9, explicitly stage only intended files, commit and push `main`, and stop before creating/pushing `phase-9`; owner will confirm CI, deploy the live URL, and run the final Claude Opus review before tagging.
+- **Approval gate:** Owner approved the concrete targets and repo-side implementation in the current request. No live deployment or phase tag is authorized in this checkpoint.
+
+### ✓ Step 55: Implement Phase 9 repo-side deliverables
+Portable deployment configuration, clean CI, and complete submission documentation are implemented on `main` without including private data or deploying the service.
+- Add root `Dockerfile` and `.dockerignore` that build the API and exclude `data/grid`, `data/processed`, `.venv`, and `node_modules`; configure runtime loading through `COUNTERPLAY_DATA_DIR` (default `data/processed`).
+- Add `frontend/vercel.json` SPA rewrites and Vercel build configuration using `VITE_API_BASE_URL`; add `.env.example` with safe placeholders and exact runtime artifact mount/upload instructions.
+- Add CI for backend tests and data guards plus frontend install, unit, lint, and production-build jobs; verify `requires_data` tests skip with `run ingest first` when processed data is absent.
+- Finalize `README.md`, add `docs/methodology.md`, update `docs/build-log.md`, and preserve the existing MIT license.
+- Keep code/config/documentation changes separate from local `.idea` changes and all GRID/processed/OOF artifacts.
+
+### ✓ Step 56: Verify, self-review, commit and push Phase 9 repo work
+All requested checks and the critical Phase 9 self-review are reported; `main` is pushed and work stops before `phase-9` tagging.
+- Run backend pytest, frontend unit/lint/build/E2E, CI-equivalent safeguards, tracked prohibited-data scan, whitespace checks, and Docker build validation if available; report unavailable tooling or any failures honestly.
+- Review every `AGENTS.md` §5 Phase 9 target, runtime-only artifact handling, secret exclusion, CI behavior without data, and accidental data inclusion; update the build log with results and limitations.
+- Explicitly stage intended files only, commit cleanly on `main`, push `origin main`, and verify remote `main`; do not create or push the `phase-9` tag.
+- Stop after reporting commit, test evidence, and any follow-up needed for owner CI/deployment/review.
+
+### ✓ Step 57: Close pre-deploy hardening findings
+The Phase 9 repository checkpoint includes locked Docker dependencies, explicit map-cache configuration, a Docker health check and CI container smoke test; the update is pushed to `main` without a `phase-9` tag.
+- Install the backend from `backend/uv.lock` with frozen, production-only dependencies; add a Docker `/health` check and `COUNTERPLAY_MAPS_DIR` default/override.
+- Extend CI to build and run the image without processed data, asserting not-ready `/health` and successful `/maps/lotus`; raise the bounded LLM timeout default to 4 seconds and remove the unused Vite `hero.png` if unreferenced.
+- Record the user-reported green CI run #1 on `883a790`, the clean final Claude Opus 5.5 review, and accepted hardening items in `docs/build-log.md`.
+- Run backend and frontend verification, data and whitespace safeguards, review the final diff, commit and push `main`, and preserve the absence of the `phase-9` tag.
+
+### ✓ Step 58: Add optional Hugging Face Spaces data provisioning
+The Docker image can run on a Hugging Face Docker Space, optionally bootstrap private processed artifacts at startup, and upload them with a guarded CLI; local runs remain unchanged and no data is committed.
+- Add a bootstrap helper invoked before Uvicorn which does nothing when `COUNTERPLAY_HF_DATASET_REPO` is unset, skips downloads when all required table/OOF Parquets exist, and otherwise fetches only required files using `HF_TOKEN` into writable `COUNTERPLAY_DATA_DIR`.
+- Support Hugging Face Spaces' `PORT` (default 8000, Space metadata port 7860) without dropping the non-root runtime; create and own writable data/cache directories.
+- Add `scripts/upload_processed_hf.py` using environment or cached Hugging Face credentials; create/verify the dataset repository is private before uploading only the expected processed artifacts.
+- Document private Dataset + Docker Space + Vercel setup and secrets in `README.md` and `.env.example`; add mocked, no-network bootstrap and upload safety tests.
+- Run backend tests, no-data/tracked-data/whitespace checks and available deployment validation; update the build log, explicitly stage intended files, commit and push `main`, and confirm no `phase-9` tag is created.
+
+### ✓ Step 59: Close live UI polish findings before Phase 9
+The audited frontend readout, evidence drill-down, demo defaults, and user-facing labels are corrected and pushed to `main` without creating the `phase-9` tag.
+- Preserve computed stress-test results when display-only markers are added, edited, or cleared; render meaningful per-round evidence as readable key/value chips and omit empty evidence toggles.
+- Default stress-test to available NRG/Lotus/Attack/B options and adherence to Lotus/B for Cloud9 series `2843069`, with safe available-option fallbacks.
+- Update the browser title, remove internal phase labels, and replace backend column-name subtitles with plain-English rule descriptions.
+- Add Vitest regressions, update `docs/build-log.md`, run frontend tests/lint/build and repository data/whitespace safeguards, explicitly stage only intended files, commit and push `main`, and leave all phase tags unchanged.
+
+### ✓ Step 60: Polish adherence evidence and capture production screenshots
+The trade-discipline deaths evidence reads clearly, and three verified 1440×900 screenshots show the live production pages.
+- Format only `deaths` evidence values with a player name when available (otherwise `Player <id>`), rounded seconds, and `Traded`/`Untraded`; preserve other chip and empty-state formatting and add Vitest coverage.
+- Capture live production screenshots for Breakdown, completed Stress-Test (Cloud9/NRG, Lotus, Attack, B), and Adherence (Cloud9 `2843069`, Lotus/B with evidence collapsed) under `docs/screenshots/`.
+
+### ✓ Step 61: Finalize README and verify repository hygiene
+The submission README features the live demo and screenshots, required methodology/deployment details are accurate, and the full test/data/security audit is clean.
+- Update `README.md` with the live demo URL, screenshots/captions, hackathon problem/features, methodology/statistical safeguards, architecture, JetBrains tools, local setup, and YouTube placeholder.
+- Inspect tracked JetBrains metadata for absolute machine paths or credentials; preserve unrelated local IDE edits, confirm root MIT license, and audit tracked/staged files for GRID, processed/OOF data, `.env`, or tokens.
+- Run backend and frontend verification, no-data/data-file scans, secret scan, and whitespace checks; self-review changes against Phase 9 requirements.
+
+### * Step 62: Publish Phase 9 final submission checkpoint
+The final submission changes are committed and pushed on `main`, and the annotated `phase-9` tag is published without moving earlier tags.
+- Explicitly stage only intended screenshots, frontend changes, README/build-log, the safe frontend environment-ignore rules, the updated `.junie` plan/status history, and the safe `.air` workflow note; keep `.idea` at its portable committed state and exclude all secrets and data artifacts.
+- Commit, push `main`, create and push annotated `phase-9`, verify remote branch/tag and final clean status, then report the commit, test counts, and publication result.

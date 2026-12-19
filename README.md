@@ -12,7 +12,13 @@ pinned: false
 
 Counterplay is a VALORANT tactical-scouting workbench for coaches. It closes the loop from **why a series was lost → whether a plan is supported by history → whether the team executed it**. It was built for the Cloud9 x JetBrains “Sky’s The Limit” 2026 hackathon.
 
-**Live demo:** _Not deployed yet — URL to be added after owner-approved deployment._
+**Live demo:** [counterplayy.vercel.app](https://counterplayy.vercel.app)
+
+**YouTube demo:** <!-- TODO: add YouTube demo link -->
+
+## The problem
+
+Coaches need to connect the reason a team lost with an evidence-backed adjustment, test that plan against comparable opponent history, and then check whether the team executed it. Counterplay puts those retrospective scouting steps in one workflow without claiming to provide live-match data or observations the feed does not contain.
 
 ## Product
 
@@ -24,6 +30,20 @@ Counterplay is a VALORANT tactical-scouting workbench for coaches. It closes the
 The system is retrospective only. It does not provide live-match scouting, Riot API access, VOD/YouTube ingestion, or utility landing positions. GRID positions are event-sampled; plant sites are inferred from planter-position proxies, not authoritative spike coordinates.
 
 When present in the API's actual listings, the demo selectors default to Cloud9 and series `2843069`; otherwise they choose a valid available team/series. No match outcomes are embedded in the frontend.
+
+## Production screenshots
+
+#### 1. Series Breakdown — Cloud9 vs NRG, series `2843069`
+
+![Series Breakdown showing Cloud9's actual and expected rounds](docs/screenshots/01-breakdown.png)
+
+#### 2. Plan Stress-Test — Cloud9 attacking Lotus B against NRG
+
+![Plan Stress-Test with the observed historical sample and minimap](docs/screenshots/02-stress-test.png)
+
+#### 3. Adherence Scorecard — Cloud9, series `2843069`, Lotus B
+
+![Adherence Scorecard with the computed rules and evidence panels collapsed](docs/screenshots/03-adherence.png)
 
 ## Repository layout
 
@@ -81,38 +101,45 @@ The Vite app is served at `http://localhost:5173`, the API at `http://localhost:
 
 ## Methodology
 
-Map transforms and site regions use the committed offline Valorant API cache; inferred labels, their limits, and the Ascent containment exception are documented in [the methodology](docs/methodology.md). Expected rounds use game-grouped out-of-fold model predictions. Stress-test statistics use a same-criteria historical league baseline and Wilson intervals with a strict selected-series cutoff. Adherence rules preserve three-state applicability and expose their evidence. See [the data-format notes](docs/data-format.md) and [API contract](docs/api.md) for precise definitions.
+- **Expected rounds:** Pre-round win probabilities are out-of-fold predictions from five-fold `GroupKFold` splits by game, never in-sample predictions. One attacker-perspective probability and its complement are used for both teams; the in-round model applies monotonic constraints to alive-player counts and uses only evidence observed by each prediction time.
+- **Stress-Test:** Reports a two-sided 95% Wilson interval and a league baseline under the same map/side/site/timing criteria. When a series cutoff is selected, candidate games must start strictly before its earliest valid game; only before-outcome plants count. Coordinates are observed event/snapshot positions, not interpolated paths or utility landing points.
+- **Adherence:** Scores seven evidence-backed rules—target site/timing, plant before outcome, opening duel, early survival, trade discipline, post-plant conversion, and plant-time man advantage—as `met`, `missed`, or `not_applicable`. Applicability denominators are explicit; missing evidence is not treated as success.
+- **AI notes:** Optional notes are verified against computed response statistics; unsupported numeric claims are retried and then removed. Without credentials, notes are omitted and analytics still work.
+
+Map geometry, model evaluation details (including the documented Ascent containment exception), matching semantics, and rule applicability are described in [the methodology](docs/methodology.md), [data-format notes](docs/data-format.md), and [API contract](docs/api.md).
+
+## Architecture
+
+- **Frontend:** React + TypeScript + Vite, deployed from `frontend/` on Vercel.
+- **API:** FastAPI in a portable Docker image, deployed on Railway.
+- **Private artifacts:** A private Hugging Face Dataset (`Goutam261/counterplay-processed`) supplies the seven processed tables and two OOF prediction files at runtime; a Railway persistent volume caches them between restarts. GRID and derived artifacts are not in Git or the container image.
+- **Map assets:** Public map metadata, site regions, and minimaps are committed locally and served offline by the API.
 
 ## JetBrains workflow
 
-JetBrains Air hosted the supervised, phase-by-phase build and independent review workflow. Junie (`gpt-6-luna`) implemented and tested checkpoints, maintained the plan and build log, and performed self-reviews; Claude Opus 5.5 was used for independent review at designated checkpoints. The decision history, accepted findings, measurements, and limitations are recorded in [`docs/build-log.md`](docs/build-log.md).
+JetBrains Air hosted the supervised, phase-by-phase build and independent-review workflow. Junie (`gpt-6-luna`) implemented and tested approved checkpoints, maintained the plan and build log, and performed self-reviews; Claude Opus 5.5 was used for independent review at designated checkpoints. PyCharm was the project IDE for editing and running the Python backend, frontend, tests, and local deployment workflows. The decision history, accepted findings, measurements, and limitations are recorded in [`docs/build-log.md`](docs/build-log.md).
 
 ## Deployment
 
 ### Frontend on Vercel
 
-Create a Vercel project using its free Hobby tier where eligible, with **Root Directory** `frontend/`, framework preset Vite, build command `npm run build`, and output directory `dist`. `frontend/vercel.json` supplies the SPA fallback rewrite. Set `VITE_API_BASE_URL` in the Vercel project's environment variables to the deployed backend origin (no trailing slash); Vite embeds this value at build time. Set the backend's `COUNTERPLAY_CORS_ORIGINS` to the exact Vercel production origin (and any approved preview origins).
+The production frontend is [https://counterplayy.vercel.app](https://counterplayy.vercel.app), built from the `frontend/` root with Vite and the SPA rewrite in `frontend/vercel.json`. `VITE_API_BASE_URL` is set at build time to the production API origin. For a separate Vercel project, use `frontend/` as its root directory, `npm run build` as the build command, and `dist` as the output directory.
 
-### Backend on Hugging Face Spaces
+### Backend on Railway
 
-The repository README metadata selects the Docker SDK and `app_port: 7860`. Create a Docker Space on the free CPU tier where available, then publish this repository's root Docker build context to the Space (including `Dockerfile`, `backend/`, and `data/maps/`; do not include `data/processed/`). Set the Space variable `PORT=7860` to match `app_port`. The Docker command honors this variable and defaults to port `8000` for local containers and other hosts. The container remains non-root; `/app/data/processed` and the Hugging Face cache are writable by its runtime user.
+The production FastAPI service is [https://api-production-7ee8c765.up.railway.app](https://api-production-7ee8c765.up.railway.app). It runs the root Dockerfile as a non-root user, uses a persistent volume mounted at `/app/data/processed`, and loads the tables and OOF predictions once at startup. `COUNTERPLAY_CORS_ORIGINS` is configured with the exact production Vercel origin.
 
-Keep the processed artifacts in a **private Hugging Face Dataset**, separate from the Space repository:
+The nine runtime artifacts are held in the private Hugging Face Dataset `Goutam261/counterplay-processed`: seven API tables plus `models/pre_round_oof.parquet` and `models/in_round_oof.parquet`. Railway sets `COUNTERPLAY_HF_DATASET_REPO` and a read-only `HF_TOKEN` secret. The startup bootstrap downloads missing files to `COUNTERPLAY_DATA_DIR` (default `/app/data/processed`); the persistent volume prevents repeated downloads after the first successful bootstrap. Never place the token in source, the README, or Git.
 
-1. Create a private Dataset repo, for example `YOUR_ACCOUNT/counterplay-processed`.
-2. On the machine with the local ingest output, authenticate with `hf auth login` (or set `HF_TOKEN` in the shell to a write-enabled token), then upload the nine API-required Parquet files in one command:
+To provision or refresh a private Dataset from a local processed ingest, authenticate with Hugging Face outside the repository files and run:
 
-   ```sh
-   uv sync --project backend
-   COUNTERPLAY_HF_DATASET_REPO=YOUR_ACCOUNT/counterplay-processed \
-     uv run --project backend python scripts/upload_processed_hf.py
-   ```
+```sh
+uv sync --project backend
+COUNTERPLAY_HF_DATASET_REPO=YOUR_ACCOUNT/counterplay-processed \
+  uv run --project backend python scripts/upload_processed_hf.py
+```
 
-   The command requires all seven table files and both `models/` OOF files, creates a private Dataset if needed, refuses an existing public Dataset, and uploads only those required files. The repository code, GRID source, unrelated local files, and HF credentials are not uploaded. The upload is approximately the size of the local processed dataset (about 162 MB in the verified setup).
-3. In the Space settings, add `COUNTERPLAY_HF_DATASET_REPO=YOUR_ACCOUNT/counterplay-processed` as a variable and add `HF_TOKEN` as a **secret** with read access to that private Dataset. Do not copy the token into repository files.
-4. On container startup, the bootstrap checks `COUNTERPLAY_DATA_DIR` (default `/app/data/processed`). It does nothing if no Dataset repo is configured, and downloads only missing required Parquets when the repo variable is set. If all nine files are already present, no download occurs. `/health` reports readiness after the normal API loader reads the files.
-
-The Space and Vercel frontend are separate deploys. Set Vercel's `VITE_API_BASE_URL` to the Space's public API URL and set `COUNTERPLAY_CORS_ORIGINS` in the Space to the exact Vercel origin. Free-tier quotas, sleeping/cold starts, storage, and provider terms can change; confirm current limits and keep private-dataset access restricted.
+The uploader validates the seven tables and two OOF files, refuses a public Dataset, and uploads only that explicit allowlist. For another Docker host, mount the private artifacts at `/app/data/processed` (or set `COUNTERPLAY_DATA_DIR` to the mount path) and configure CORS and secrets through the host's environment/secret settings. The Docker image excludes GRID and processed data; see `.env.example` and [the API deployment notes](docs/api.md) for configuration. Deployment provider limits and storage pricing may change, so confirm current terms before changing hosting.
 
 ### Backend Docker image
 
@@ -167,7 +194,7 @@ For managed hosts without shell access, use their private volume upload/CLI mech
 
 For Railway with the private Hugging Face bootstrap, attach a persistent volume to the `api` service at `/app/data/processed` and set `COUNTERPLAY_DATA_DIR=/app/data/processed`, `COUNTERPLAY_HF_DATASET_REPO`, and the read-only `HF_TOKEN` secret. Set Railway's `RAILWAY_RUN_UID=0`: the entrypoint uses root only to set the mounted directory owner, then drops to the `counterplay` user before downloading data or starting Uvicorn. The first boot downloads missing files; later restarts reuse the volume instead of fetching them again. Mount only the processed directory so the public map cache at `/app/data/maps` remains available. Railway volume storage may incur charges.
 
-The live-demo URL remains a placeholder above until the owner deploys and validates the service. Never put credentials or processed artifacts in Git, a Vercel build, or the Docker image.
+The live API health endpoint is [`/health`](https://api-production-7ee8c765.up.railway.app/health). Never put credentials or processed artifacts in Git, a Vercel build, or the Docker image.
 
 ## Roadmap
 
