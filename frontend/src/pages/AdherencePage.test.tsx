@@ -32,6 +32,16 @@ const teams: TeamSummary[] = [
   { team_id: 'team-sen', name: 'Sentinels' },
 ]
 
+const ruleIds = [
+  'target_site_plant_window',
+  'plant_before_outcome',
+  'opening_duel_control',
+  'early_survival',
+  'trade_discipline',
+  'post_plant_conversion',
+  'plant_time_man_advantage',
+]
+
 const series: SeriesSummary[] = [
   {
     series_id: '2843069',
@@ -80,7 +90,7 @@ function makeScorecard(teamName = 'Cloud9'): AdherenceResponse {
     scope: { series_id: '2843069', map_name: 'Lotus' },
     rounds_scored: 3,
     rules: Array.from({ length: 7 }, (_, index) => ({
-      rule_id: `rule_${index + 1}`,
+      rule_id: ruleIds[index],
       label: `Evidence rule ${index + 1}`,
       parameters: { threshold: index + 1 },
       evidence: 'Evaluated only from recorded match evidence.',
@@ -118,9 +128,12 @@ describe('Adherence Scorecard page', () => {
   beforeEach(() => {
     mockGetTeams.mockResolvedValue(teams)
     mockGetSeries.mockResolvedValue(series)
-    mockGetMapMetadata.mockImplementation(async (mapName) =>
-      makeMapMetadata(mapName),
-    )
+    mockGetMapMetadata.mockImplementation(async (mapName) => {
+      const metadata = makeMapMetadata(mapName)
+      return mapName === 'Ascent'
+        ? { ...metadata, site_regions: metadata.site_regions.filter((region) => region.site === 'A') }
+        : metadata
+    })
     mockPostAdherence.mockResolvedValue(makeScorecard())
   })
 
@@ -128,22 +141,36 @@ describe('Adherence Scorecard page', () => {
     const user = userEvent.setup()
     render(<AdherencePage />)
 
+    expect(await screen.findByText('ADHERENCE SCORECARD')).toBeInTheDocument()
     const teamSelect = await screen.findByRole('combobox', { name: 'Team' })
     const seriesSelect = screen.getByRole('combobox', { name: 'Series' })
+    const mapScopeSelect = screen.getByRole('combobox', { name: 'Map scope' })
     await waitFor(() => {
       expect(teamSelect).toHaveValue('team-c9')
       expect(seriesSelect).toHaveValue('2843069')
+      expect(mapScopeSelect).toHaveValue('Lotus')
     })
     await waitFor(() =>
       expect(screen.getByRole('combobox', { name: 'Target site' })).toBeEnabled(),
     )
 
-    await user.selectOptions(screen.getByRole('combobox', { name: 'Map scope' }), 'Lotus')
-    await user.selectOptions(screen.getByRole('combobox', { name: 'Target site' }), 'B')
+    expect(screen.getByRole('combobox', { name: 'Target site' })).toHaveValue('B')
     await user.click(screen.getByRole('button', { name: 'Score adherence' }))
 
     expect(await screen.findByText('Cloud9 · adherence results')).toBeInTheDocument()
     expect(screen.getByText('Evidence rule 7')).toBeInTheDocument()
+    for (const description of [
+      'Execute a plant at the selected site within the planned timing window.',
+      'Get the spike down before the round is decided.',
+      'Secure the first elimination of the round.',
+      'Limit deaths during the early-round survival window.',
+      'Trade a teammate’s death within the configured time window.',
+      'Win rounds after a qualifying plant.',
+      'Convert an attacker numbers advantage at plant time into a round win.',
+    ]) {
+      expect(screen.getByText(description)).toBeInTheDocument()
+    }
+    expect(screen.queryByText(/rounds\.planted_before_outcome/)).not.toBeInTheDocument()
     expect(screen.getAllByText('Not applicable').length).toBeGreaterThan(0)
     expect(screen.getAllByText('1/1 wins')).toHaveLength(7)
     expect(screen.queryByText('AI notes')).not.toBeInTheDocument()
@@ -163,7 +190,19 @@ describe('Adherence Scorecard page', () => {
     const firstRule = screen.getByText('Evidence rule 1').closest('article')
     expect(firstRule).not.toBeNull()
     await user.click(within(firstRule as HTMLElement).getByText('Round-by-round evidence'))
-    expect(within(firstRule as HTMLElement).getByText('Synthetic test evidence for missed.')).toBeInTheDocument()
+    expect(
+      within(firstRule as HTMLElement).getAllByText('Synthetic test evidence for missed.'),
+    ).toHaveLength(2)
+    await user.click(within(firstRule as HTMLElement).getAllByText('View')[0])
+    const evidenceDetails = within(firstRule as HTMLElement).getAllByRole('list', {
+      name: 'Round evidence details',
+    })[0]
+    expect(within(evidenceDetails).getByText('Map')).toBeInTheDocument()
+    expect(within(evidenceDetails).getByText('Round number')).toBeInTheDocument()
+    expect(within(evidenceDetails).getByText('Status')).toBeInTheDocument()
+    expect(within(evidenceDetails).getByText('Reason')).toBeInTheDocument()
+    expect(within(evidenceDetails).getByText('Observed')).toBeInTheDocument()
+    expect(within(evidenceDetails).getByText('true')).toBeInTheDocument()
   })
 
   it('supports selecting Sentinels and rejects inverted plan windows', async () => {
@@ -180,6 +219,8 @@ describe('Adherence Scorecard page', () => {
     await waitFor(() =>
       expect(screen.getByRole('combobox', { name: 'Target site' })).toBeEnabled(),
     )
+    expect(screen.getByRole('combobox', { name: 'Map scope' })).toHaveValue('Ascent')
+    expect(screen.getByRole('combobox', { name: 'Target site' })).toHaveValue('A')
     await user.clear(screen.getByRole('spinbutton', { name: 'Plant window start (seconds)' }))
     await user.type(screen.getByRole('spinbutton', { name: 'Plant window start (seconds)' }), '70')
     await user.clear(screen.getByRole('spinbutton', { name: 'Plant window end (seconds)' }))
@@ -191,5 +232,25 @@ describe('Adherence Scorecard page', () => {
     )
     expect(mockPostAdherence).not.toHaveBeenCalled()
     expect(mockGetMapMetadata).toHaveBeenCalledWith('Ascent', expect.any(AbortSignal))
+  })
+
+  it('omits the evidence toggle when a round has no evidence values', async () => {
+    const emptyEvidenceScorecard = makeScorecard()
+    emptyEvidenceScorecard.rules[0].round_results[0].evidence = {}
+    mockPostAdherence.mockResolvedValue(emptyEvidenceScorecard)
+    const user = userEvent.setup()
+    render(<AdherencePage />)
+
+    await waitFor(() =>
+      expect(screen.getByRole('combobox', { name: 'Target site' })).toBeEnabled(),
+    )
+    await user.click(screen.getByRole('button', { name: 'Score adherence' }))
+    const firstRule = await screen.findByText('Evidence rule 1').then((heading) =>
+      heading.closest('article'),
+    )
+    expect(firstRule).not.toBeNull()
+    await user.click(within(firstRule as HTMLElement).getByText('Round-by-round evidence'))
+    const firstRound = within(firstRule as HTMLElement).getAllByRole('row')[1]
+    expect(within(firstRound).queryByText('View')).not.toBeInTheDocument()
   })
 })

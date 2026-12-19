@@ -172,7 +172,7 @@ export function BreakdownPage() {
     <div className="page-stack">
       <section className="page-heading">
         <div>
-          <span className="eyebrow">PHASE 03 / SERIES BREAKDOWN</span>
+          <span className="eyebrow">SERIES BREAKDOWN</span>
           <h1>Read the rounds behind the result.</h1>
           <p>Separate the scoreboard from the win probability that shaped it.</p>
         </div>

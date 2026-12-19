@@ -123,6 +123,7 @@ describe('Series Breakdown page', () => {
     const user = userEvent.setup()
     render(<BreakdownPage />)
 
+    expect(await screen.findByText('SERIES BREAKDOWN')).toBeInTheDocument()
     const teamSelect = await screen.findByRole('combobox', { name: 'Team' })
     const seriesSelect = screen.getByRole('combobox', { name: 'Series' })
     await waitFor(() => {

@@ -117,7 +117,9 @@ export function StressTestPage() {
       : null
   const loadingMap = Boolean(mapName) && !mapMetadata && !loadError
   const siteOptions = mapMetadata?.site_regions.map((region) => region.site) ?? []
-  const selectedSite = siteOptions.includes(site) ? site : siteOptions[0] ?? ''
+  const selectedSite = siteOptions.includes(site)
+    ? site
+    : siteOptions.find((name) => name.toUpperCase() === 'B') ?? siteOptions[0] ?? ''
   const [mapImage, mapImageStatus] = useImage(
     mapMetadata ? mapImageUrl(mapMetadata) : '',
     'anonymous',
@@ -133,9 +135,13 @@ export function StressTestPage() {
         const defaultTeam =
           teamRecords.find((item) => item.name.toLowerCase() === 'cloud9') ??
           teamRecords[0]
-        const defaultOpponent = teamRecords.find(
-          (item) => item.team_id !== defaultTeam?.team_id,
-        )
+        const defaultOpponent =
+          teamRecords.find(
+            (item) =>
+              item.team_id !== defaultTeam?.team_id &&
+              item.name.toLowerCase() === 'nrg',
+          ) ??
+          teamRecords.find((item) => item.team_id !== defaultTeam?.team_id)
         const maps = Array.from(
           new Set(seriesRecords.flatMap((series) => series.maps)),
         )
@@ -275,14 +281,13 @@ export function StressTestPage() {
         label: markerTool === 'route' ? `R${nextIndex}` : `U${nextIndex}`,
       },
     ])
-    clearResultsForEdit()
   }
 
   return (
     <div className="page-stack stress-page">
       <section className="page-heading">
         <div>
-          <span className="eyebrow">PHASE 04 / PLAN STRESS-TEST</span>
+          <span className="eyebrow">PLAN STRESS-TEST</span>
           <h1>Pressure-test the next adjustment.</h1>
           <p>Compare a proposed execute with observed opponent rounds and positions.</p>
         </div>
@@ -486,7 +491,6 @@ export function StressTestPage() {
                       disabled={markers.length === 0}
                       onClick={() => {
                         setMarkers([])
-                        clearResultsForEdit()
                       }}
                       size="sm"
                       type="button"

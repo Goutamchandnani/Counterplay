@@ -168,12 +168,20 @@ describe('Plan Stress-Test page', () => {
     const user = userEvent.setup()
     render(<StressTestPage />)
 
-    await screen.findByRole('combobox', { name: 'Target site' })
+    expect(await screen.findByText('PLAN STRESS-TEST')).toBeInTheDocument()
+    const opponentSelect = screen.getByRole('combobox', { name: 'Opponent' })
+    const mapSelect = screen.getByRole('combobox', { name: 'Map' })
+    const sideSelect = screen.getByRole('combobox', { name: 'Plan side' })
+    const siteSelect = screen.getByRole('combobox', { name: 'Target site' })
     await waitFor(() => expect(mockGetMapMetadata).toHaveBeenCalledWith('Lotus', expect.any(AbortSignal)))
     await waitFor(() =>
-      expect(screen.getByRole('combobox', { name: 'Target site' })).toBeEnabled(),
+      expect(siteSelect).toBeEnabled(),
     )
-    await user.selectOptions(screen.getByRole('combobox', { name: 'Target site' }), 'B')
+    expect(opponentSelect).toHaveValue('team-nrg')
+    expect(mapSelect).toHaveValue('Lotus')
+    expect(sideSelect).toHaveValue('attack')
+    expect(siteSelect).toHaveValue('B')
+    expect(screen.getByRole('button', { name: 'Run stress-test' })).toBeEnabled()
     await user.selectOptions(screen.getByRole('combobox', { name: 'History cutoff series' }), '2843069')
     await user.type(screen.getByRole('spinbutton', { name: 'Plant window start (seconds)' }), '40')
     await user.type(screen.getByRole('spinbutton', { name: 'Plant window end (seconds)' }), '65')
@@ -186,6 +194,15 @@ describe('Plan Stress-Test page', () => {
     expect(screen.getByText('Not enough opponent rounds')).toBeInTheDocument()
     expect(screen.getByText('Use league baseline')).toBeInTheDocument()
     expect(screen.getByText('The sample is small; use the league baseline as context.')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByTestId('map-stage'))
+    expect(screen.getByText('Plan readout')).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Utility marker' }))
+    fireEvent.click(screen.getByTestId('map-stage'))
+    expect(screen.getByText('Plan readout')).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Clear' }))
+    expect(screen.getByText('Plan readout')).toBeInTheDocument()
+
     expect(mockPostStressTest).toHaveBeenCalledWith(
       expect.objectContaining({
         map_name: 'Lotus',
@@ -200,6 +217,28 @@ describe('Plan Stress-Test page', () => {
         ],
       }),
     )
+  })
+
+  it('falls back to available opponent, map, and site options when demo options are missing', async () => {
+    mockGetTeams.mockResolvedValue([teams[0], teams[2]])
+    mockGetSeries.mockResolvedValue([
+      { ...series[0], maps: ['Ascent'] },
+    ])
+    mockGetMapMetadata.mockResolvedValue({
+      ...mapMetadata,
+      map_name: 'Ascent',
+      site_regions: [mapMetadata.site_regions[0]],
+      image_url: '/maps/Ascent/image',
+    })
+    render(<StressTestPage />)
+
+    await waitFor(() =>
+      expect(screen.getByRole('combobox', { name: 'Target site' })).toBeEnabled(),
+    )
+    expect(screen.getByRole('combobox', { name: 'Opponent' })).toHaveValue('team-sen')
+    expect(screen.getByRole('combobox', { name: 'Map' })).toHaveValue('Ascent')
+    expect(screen.getByRole('combobox', { name: 'Plan side' })).toHaveValue('attack')
+    expect(screen.getByRole('combobox', { name: 'Target site' })).toHaveValue('A')
   })
 
   it('rejects incomplete or inverted plant windows before submitting', async () => {

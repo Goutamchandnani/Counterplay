@@ -15,6 +15,7 @@ import {
   type AdherenceResponse,
   type AdherenceRule,
   type MapMetadata,
+  type RuleRoundResult,
   type SeriesSummary,
   type TeamSummary,
 } from '../lib/api'
@@ -46,6 +47,73 @@ function roundLabel(series: SeriesSummary): string {
   ]
     .filter(Boolean)
     .join(' · ')
+}
+
+const RULE_DESCRIPTIONS: Record<string, string> = {
+  target_site_plant_window:
+    'Execute a plant at the selected site within the planned timing window.',
+  plant_before_outcome: 'Get the spike down before the round is decided.',
+  opening_duel_control: 'Secure the first elimination of the round.',
+  early_survival: 'Limit deaths during the early-round survival window.',
+  trade_discipline: 'Trade a teammate’s death within the configured time window.',
+  post_plant_conversion: 'Win rounds after a qualifying plant.',
+  plant_time_man_advantage:
+    'Convert an attacker numbers advantage at plant time into a round win.',
+}
+
+function preferredMapName(maps: string[]): string {
+  return maps.find((map) => map.toLowerCase() === 'lotus') ?? maps[0] ?? ''
+}
+
+function formatEvidenceValue(value: unknown): string | null {
+  if (typeof value === 'string') return value.trim() || null
+  if (typeof value === 'number') return Number.isFinite(value) ? String(value) : null
+  if (typeof value === 'boolean') return String(value)
+  if (Array.isArray(value)) {
+    const values = value
+      .map(formatEvidenceValue)
+      .filter((item): item is string => item !== null)
+    return values.length ? values.join(', ') : null
+  }
+  if (value && typeof value === 'object') {
+    const values = Object.entries(value)
+      .map(([key, item]) => {
+        const formatted = formatEvidenceValue(item)
+        return formatted ? `${key.replaceAll('_', ' ')}: ${formatted}` : null
+      })
+      .filter((item): item is string => item !== null)
+    return values.length ? values.join('; ') : null
+  }
+  return null
+}
+
+function evidenceLabel(key: string): string {
+  return key
+    .split('_')
+    .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
+    .join(' ')
+}
+
+function roundEvidenceEntries(
+  round: RuleRoundResult,
+): { label: string; value: string }[] {
+  const context = [
+    { label: 'Map', value: formatEvidenceValue(round.map) },
+    { label: 'Round number', value: formatEvidenceValue(round.round_number) },
+    { label: 'Status', value: round.status.replaceAll('_', ' ') },
+    { label: 'Reason', value: formatEvidenceValue(round.reason) },
+  ]
+  const evidence = Object.entries(round.evidence).map(([key, value]) => ({
+    label: evidenceLabel(key),
+    value: formatEvidenceValue(value),
+  }))
+  return [...context, ...evidence].filter(
+    (entry): entry is { label: string; value: string } => entry.value !== null,
+  )
+}
+
+function hasEvidenceValues(round: RuleRoundResult): boolean {
+  return Object.values(round.evidence).some((value) => formatEvidenceValue(value) !== null)
 }
 
 function ConditionalRate({
@@ -88,7 +156,10 @@ function RuleCard({ rule }: { rule: AdherenceRule }) {
         <div>
           <span className="eyebrow">{rule.rule_id.replaceAll('_', ' ')}</span>
           <h2>{rule.label}</h2>
-          <p>{rule.evidence}</p>
+          <p>
+            {RULE_DESCRIPTIONS[rule.rule_id] ??
+              'Evaluates whether the team followed this tactical rule.'}
+          </p>
         </div>
         <div className="rule-adherence">
           <span>ADHERENCE</span>
@@ -132,35 +203,57 @@ function RuleCard({ rule }: { rule: AdherenceRule }) {
               </tr>
             </thead>
             <tbody>
-              {rule.round_results.map((round) => (
-                <tr key={`${round.game_id}-${round.session}-${round.round_number}`}>
-                  <td>
-                    <strong>{round.map ?? 'Unknown map'}</strong>
-                    <span className="table-subtext">
-                      Round {round.round_number} · {round.series_id}
-                    </span>
-                  </td>
-                  <td>
-                    <span className={round.team_won ? 'round-win' : 'round-loss'}>
-                      {round.team_won ? 'Win' : 'Loss'}
-                    </span>
-                  </td>
-                  <td>
-                    <span className={`status-pill status-pill-${round.status}`}>
-                      {round.status === 'not_applicable'
-                        ? 'Not applicable'
-                        : round.status}
-                    </span>
-                  </td>
-                  <td className="round-reason">{round.reason}</td>
-                  <td>
-                    <details className="evidence-details">
-                      <summary>View</summary>
-                      <pre>{JSON.stringify(round.evidence, null, 2)}</pre>
-                    </details>
-                  </td>
-                </tr>
-              ))}
+              {rule.round_results.map((round) => {
+                const evidenceEntries = roundEvidenceEntries(round)
+                return (
+                  <tr key={`${round.game_id}-${round.session}-${round.round_number}`}>
+                    <td>
+                      <strong>{round.map ?? 'Unknown map'}</strong>
+                      <span className="table-subtext">
+                        Round {round.round_number} · {round.series_id}
+                      </span>
+                    </td>
+                    <td>
+                      <span className={round.team_won ? 'round-win' : 'round-loss'}>
+                        {round.team_won ? 'Win' : 'Loss'}
+                      </span>
+                    </td>
+                    <td>
+                      <span className={`status-pill status-pill-${round.status}`}>
+                        {round.status === 'not_applicable'
+                          ? 'Not applicable'
+                          : round.status}
+                      </span>
+                    </td>
+                    <td className="round-reason">{round.reason}</td>
+                    <td>
+                      {hasEvidenceValues(round) ? (
+                        <details className="evidence-details">
+                          <summary>View</summary>
+                          <div
+                            className="evidence-chips"
+                            role="list"
+                            aria-label="Round evidence details"
+                          >
+                            {evidenceEntries.map((entry, index) => (
+                              <span
+                                className="evidence-chip"
+                                role="listitem"
+                                key={`${entry.label}-${index}`}
+                              >
+                                <strong>{entry.label}</strong>
+                                <span>{entry.value}</span>
+                              </span>
+                            ))}
+                          </div>
+                        </details>
+                      ) : (
+                        <span className="evidence-empty">—</span>
+                      )}
+                    </td>
+                  </tr>
+                )
+              })}
             </tbody>
           </table>
         </div>
@@ -217,7 +310,7 @@ export function AdherencePage() {
   }, [mapRecords, mapScope])
   const selectedSite = siteOptions.includes(targetSite)
     ? targetSite
-    : siteOptions[0] ?? ''
+    : siteOptions.find((site) => site.toUpperCase() === 'B') ?? siteOptions[0] ?? ''
   const scorecard =
     scoreResult?.teamId === teamId &&
     scoreResult.seriesId === seriesId &&
@@ -239,13 +332,12 @@ export function AdherencePage() {
         const defaultSeriesList = seriesRecords.filter((series) =>
           series.teams.some((team) => team.team_id === defaultTeam?.team_id),
         )
+        const defaultSeries =
+          defaultSeriesList.find((series) => series.series_id === '2843069') ??
+          defaultSeriesList[0]
         setTeamId(defaultTeam?.team_id ?? '')
-        setSeriesId(
-          defaultSeriesList.find((series) => series.series_id === '2843069')
-            ?.series_id ??
-            defaultSeriesList[0]?.series_id ??
-            '',
-        )
+        setSeriesId(defaultSeries?.series_id ?? '')
+        setMapScope(preferredMapName(defaultSeries?.maps ?? []))
       })
       .catch((cause: unknown) => {
         if (!controller.signal.aborted) setLoadError(getApiErrorMessage(cause))
@@ -351,7 +443,7 @@ export function AdherencePage() {
     <div className="page-stack adherence-page">
       <section className="page-heading">
         <div>
-          <span className="eyebrow">PHASE 05 / ADHERENCE SCORECARD</span>
+          <span className="eyebrow">ADHERENCE SCORECARD</span>
           <h1>Did the team run the plan?</h1>
           <p>Score the observable rules, keep the unknowns visible, and inspect each round.</p>
         </div>
@@ -386,13 +478,11 @@ export function AdherencePage() {
                         series.teams.some((team) => team.team_id === nextTeamId),
                       )
                       setTeamId(nextTeamId)
-                      setSeriesId(
-                        options.find((series) => series.series_id === '2843069')
-                          ?.series_id ??
-                          options[0]?.series_id ??
-                          '',
-                      )
-                      setMapScope('')
+                      const nextSeries =
+                        options.find((series) => series.series_id === '2843069') ??
+                        options[0]
+                      setSeriesId(nextSeries?.series_id ?? '')
+                      setMapScope(preferredMapName(nextSeries?.maps ?? []))
                       setTargetSite('')
                       clearResultsForEdit()
                     }}
@@ -410,8 +500,11 @@ export function AdherencePage() {
                     aria-label="Series"
                     value={seriesId}
                     onChange={(event) => {
+                      const nextSeries = teamSeries.find(
+                        (series) => series.series_id === event.target.value,
+                      )
                       setSeriesId(event.target.value)
-                      setMapScope('')
+                      setMapScope(preferredMapName(nextSeries?.maps ?? []))
                       setTargetSite('')
                       clearResultsForEdit()
                     }}
@@ -430,6 +523,7 @@ export function AdherencePage() {
                     value={mapScope}
                     onChange={(event) => {
                       setMapScope(event.target.value)
+                      setTargetSite('')
                       clearResultsForEdit()
                     }}
                   >

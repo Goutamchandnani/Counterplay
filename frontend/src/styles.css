@@ -1276,17 +1276,40 @@ td strong {
   font-size: 10px;
 }
 
-.evidence-details pre {
-  max-width: 320px;
-  max-height: 180px;
-  overflow: auto;
-  padding: 8px;
+.evidence-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  max-width: 440px;
+  margin-top: 8px;
+}
+
+.evidence-chip {
+  display: grid;
+  gap: 2px;
+  max-width: 220px;
+  padding: 5px 7px;
   border: 1px solid #293545;
   border-radius: 6px;
   background: #0a0e14;
-  color: #aab6c4;
+  text-align: left;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.evidence-chip strong {
+  color: #8edbc4;
   font-size: 9px;
-  white-space: pre-wrap;
+  text-transform: uppercase;
+}
+
+.evidence-chip > span {
+  color: #aab6c4;
+  font-size: 10px;
+}
+
+.evidence-empty {
+  color: #778393;
 }
 
 @media (max-width: 940px) {
