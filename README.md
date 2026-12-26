@@ -12,7 +12,7 @@ pinned: false
 
 Counterplay is a VALORANT tactical-scouting workbench for coaches. It closes the loop from **why a series was lost → whether a plan is supported by history → whether the team executed it**. It was built for the Cloud9 x JetBrains “Sky’s The Limit” 2026 hackathon.
 
-**[🚀 Live Demo](https://counterplayy.vercel.app)** · **[🤖 AI Workflow Showcase](./AI_SHOWCASE.md)** · **Demo Video (YouTube):** `<PASTE_YOUR_YOUTUBE_URL_HERE>`
+**[🚀 Live Demo](https://counterplayy.vercel.app)** · **[🤖 AI Workflow Showcase](./AI_SHOWCASE.md)** · **Demo Video (YouTube):** `https://www.youtube.com/watch?v=na7_QIqvP00`
 
 ## The problem
 
