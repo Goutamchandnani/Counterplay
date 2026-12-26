@@ -12,19 +12,17 @@ pinned: false
 
 Counterplay is a VALORANT tactical-scouting workbench for coaches. It closes the loop from **why a series was lost → whether a plan is supported by history → whether the team executed it**. It was built for the Cloud9 x JetBrains “Sky’s The Limit” 2026 hackathon.
 
-**Live demo:** [counterplayy.vercel.app](https://counterplayy.vercel.app)
-
-**YouTube demo:** <!-- TODO: add YouTube demo link -->
+**[🚀 Live Demo](https://counterplayy.vercel.app)** · **[🤖 AI Workflow Showcase](./AI_SHOWCASE.md)** · **Demo Video (YouTube):** `<PASTE_YOUR_YOUTUBE_URL_HERE>`
 
 ## The problem
 
 Coaches need to connect the reason a team lost with an evidence-backed adjustment, test that plan against comparable opponent history, and then check whether the team executed it. Counterplay puts those retrospective scouting steps in one workflow without claiming to provide live-match data or observations the feed does not contain.
 
-## Product
+## The coaching loop
 
-- **Series Breakdown:** compare actual and model-expected rounds by map, review costly win-probability swings, and compare first-kill rates with the team-series distribution.
-- **Plan Stress-Test:** compare a site/timing plan with historical opponent and league rounds, including a Wilson confidence interval, sample-size warning, and observed minimap positions.
-- **Adherence Scorecard:** score seven evidence-backed tactical rules as met, missed, or not applicable, with denominators and round-level evidence.
+- **Breakdown — Why did we lose?** Compare actual and model-expected rounds by map, review costly win-probability swings, and compare first-kill rates with the team-series distribution.
+- **Stress-test — Will the fix work?** Compare a site/timing plan with historical opponent and league rounds. Results include observed win rates, two-sided 95% Wilson intervals, league baselines, sample-size context, and observed minimap positions.
+- **Adherence — Did the team run the plan?** Score seven evidence-backed rules as `met`, `missed`, or `not_applicable`; inspect applicable denominators, round evidence, and observed win rates when rules were met versus missed.
 - **Verified AI notes:** optionally summarize computed analytics; notes are omitted when credentials are absent or a draft contains unsupported numeric claims.
 
 The system is retrospective only. It does not provide live-match scouting, Riot API access, VOD/YouTube ingestion, or utility landing positions. GRID positions are event-sampled; plant sites are inferred from planter-position proxies, not authoritative spike coordinates.
@@ -41,7 +39,7 @@ When present in the API's actual listings, the demo selectors default to Cloud9 
 
 ![Plan Stress-Test with the observed historical sample and minimap](docs/screenshots/02-stress-test.png)
 
-#### 3. Adherence Scorecard — Cloud9, series `2843069`, Lotus B
+#### 3. Adherence — Did the team run the plan? Cloud9, series `2843069`, Lotus B
 
 ![Adherence Scorecard with the computed rules and evidence panels collapsed](docs/screenshots/03-adherence.png)
 
@@ -55,7 +53,7 @@ When present in the API's actual listings, the demo selectors default to Cloud9 
 
 ## Data and license
 
-GRID match data is **not included**. It is governed by the official hackathon-only license/terms and must be obtained and used only as authorized. Do not commit or redistribute GRID source, processed Parquet, or model prediction files. The repository's MIT `LICENSE` covers this project's code; it does not grant rights to GRID data. Public Valorant map metadata and minimaps are cached under `data/maps/` for offline use.
+**Data licence note:** Raw GRID match data is excluded from Git and must be obtained and used only under the official hackathon-only licence/terms. Processed Parquet tables and OOF prediction files are also excluded from Git and are held in a private Hugging Face Dataset for runtime use; they are not redistributed with this repository. The repository's MIT `LICENSE` covers this project's code and does not grant rights to GRID data. Public Valorant map metadata and minimaps are cached under `data/maps/` for offline use.
 
 For local data work, clone the GRID starter repository beside this repository, read its README and follow its license before processing:
 
@@ -97,7 +95,15 @@ cp .env.example .env.local
 npm run dev
 ```
 
-The Vite app is served at `http://localhost:5173`, the API at `http://localhost:8000`, and the OpenAPI UI at `http://localhost:8000/docs`. Run backend tests from `backend/` with `uv run pytest -q -s`; run frontend checks from `frontend/` with `npm test`, `npm run lint`, and `npm run build`. The Playwright flows exercise the API started by their config and require processed data and an installed browser (`npx playwright install chromium`, then `npm run test:e2e`). If default ports are occupied, set `COUNTERPLAY_E2E_API_PORT` and `COUNTERPLAY_E2E_WEB_PORT` (for example, `COUNTERPLAY_E2E_API_PORT=8001 COUNTERPLAY_E2E_WEB_PORT=5174 npm run test:e2e`). Without processed tables, `requires_data` tests skip with the reason `run ingest first`; synthetic and unit tests still run.
+The Vite app is served at `http://localhost:5173`, the API at `http://localhost:8000`, and the OpenAPI UI at `http://localhost:8000/docs`. Run the requested checks from the repository root:
+
+```sh
+(cd backend && uv run pytest -q)
+(cd frontend && npm test)
+(cd frontend && npm run build)
+```
+
+Frontend lint is available as `(cd frontend && npm run lint)`. The Playwright flows exercise the API started by their config and require processed data and an installed browser (`npx playwright install chromium`, then `npm run test:e2e`). If default ports are occupied, set `COUNTERPLAY_E2E_API_PORT` and `COUNTERPLAY_E2E_WEB_PORT` (for example, `COUNTERPLAY_E2E_API_PORT=8001 COUNTERPLAY_E2E_WEB_PORT=5174 npm run test:e2e`). Without processed tables, `requires_data` tests skip with the reason `run ingest first`; synthetic and unit tests still run.
 
 ## Methodology
 
@@ -110,8 +116,11 @@ Map geometry, model evaluation details (including the documented Ascent containm
 
 ## Architecture
 
+- **Data pipeline:** `zstandard` streams compressed GRID events into local Parquet tables; DuckDB is included in the backend's declared data dependencies.
 - **Frontend:** React + TypeScript + Vite, deployed from `frontend/` on Vercel.
-- **API:** FastAPI in a portable Docker image, deployed on Railway.
+- **API:** FastAPI with a lifespan-loaded shared data store in a portable Docker image, deployed on Railway.
+- **Plan statistics:** Stress-Test uses two-sided 95% Wilson confidence intervals and same-criteria league baselines; Adherence retains `met` / `missed` / `not_applicable` states and explicit denominators.
+- **Visual stack:** Konva renders minimap overlays and Recharts renders analytics charts.
 - **Private artifacts:** A private Hugging Face Dataset (`Goutam261/counterplay-processed`) supplies the seven processed tables and two OOF prediction files at runtime; a Railway persistent volume caches them between restarts. GRID and derived artifacts are not in Git or the container image.
 - **Map assets:** Public map metadata, site regions, and minimaps are committed locally and served offline by the API.
 

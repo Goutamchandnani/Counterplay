@@ -511,3 +511,24 @@ The submission README features the live demo and screenshots, required methodolo
 The final submission changes are committed and pushed on `main`, and the annotated `phase-9` tag is published without moving earlier tags.
 - Explicitly stage only intended screenshots, frontend changes, README/build-log, the safe frontend environment-ignore rules, the updated `.junie` plan/status history, and the safe `.air` workflow note; keep `.idea` at its portable committed state and exclude all secrets and data artifacts.
 - Commit, push `main`, create and push annotated `phase-9`, verify remote branch/tag and final clean status, then report the commit, test counts, and publication result.
+
+### ✓ Step 63: Add the Phase 9.1 AI workflow showcase
+`AI_SHOWCASE.md` at the repository root gives a factual first-person account of Counterplay, the JetBrains workflow, and verified engineering practices.
+- Describe the live demo and repository, the actual roles of PyCharm, Junie, and JetBrains Air, and the documented engineering safeguards without inventing results.
+- State the verified backend/frontend test counts and point to the committed `.idea/`, `.junie/`, `.air/`, and `docs/build-log.md` workflow evidence.
+
+### ✓ Step 64: Polish the submission README
+The README has accurate judge-facing links, product descriptions, screenshots, architecture/methodology, local commands, and a GRID data-licence note.
+- Verify screenshot filenames and every numerical or repository-path claim against tracked files and source.
+- Add hero links for the live demo, YouTube placeholder, and `AI_SHOWCASE.md`; align the three coaching-loop descriptions with the live UI labels and measured outputs.
+- Explain local setup/tests and explicitly state that raw GRID and processed Parquet artifacts are excluded from Git and stored privately.
+
+### ✓ Step 65: Run pre-public safety audit and full verification
+The complete backend and frontend test/build checks pass, and the tracked-file, secret, JetBrains metadata, and whitespace audits are clean.
+- Verify no prohibited data, secret `.env`, token/key material, or `.idea/workspace.xml` is tracked or staged; confirm root MIT license and committed `.idea/`, `.junie/`, `.air/` contents.
+- Run backend pytest, frontend Vitest and build, the no-data guard, tracked-data and secret scans, and whitespace checks; self-review the complete intended diff.
+
+### * Step 66: Publish Phase 9.1 without moving earlier tags
+The intended changes are committed and pushed to `main`, and annotated `phase-9.1` points to that commit while `phase-9` remains unchanged.
+- Record Phase 9.1 verification and self-review in `docs/build-log.md`; explicitly stage only intended files and commit with the requested message.
+- Push `main`, create and push annotated tag `phase-9.1`, verify the remote branch/tag and clean status, and report hashes and audit/test results.
