@@ -528,7 +528,7 @@ The complete backend and frontend test/build checks pass, and the tracked-file, 
 - Verify no prohibited data, secret `.env`, token/key material, or `.idea/workspace.xml` is tracked or staged; confirm root MIT license and committed `.idea/`, `.junie/`, `.air/` contents.
 - Run backend pytest, frontend Vitest and build, the no-data guard, tracked-data and secret scans, and whitespace checks; self-review the complete intended diff.
 
-### * Step 66: Publish Phase 9.1 without moving earlier tags
+### ✓ Step 66: Publish Phase 9.1 without moving earlier tags
 The intended changes are committed and pushed to `main`, and annotated `phase-9.1` points to that commit while `phase-9` remains unchanged.
 - Record Phase 9.1 verification and self-review in `docs/build-log.md`; explicitly stage only intended files and commit with the requested message.
 - Push `main`, create and push annotated tag `phase-9.1`, verify the remote branch/tag and clean status, and report hashes and audit/test results.
